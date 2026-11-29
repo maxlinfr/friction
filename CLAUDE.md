@@ -66,16 +66,16 @@ DESIGN.md                          design + feel principles (agents check agains
 
 ### Phase 1 — feedback loop (first task)
 Done when all of these work and are documented in README.md:
-- [ ] CI builds for the **simulator**, boots an iPhone simulator, installs + launches the app, waits,
+- [x] CI builds for the **simulator**, boots an iPhone simulator, installs + launches the app, waits,
       takes screenshots with `xcrun simctl io booted screenshot`, uploads them as artifact `screenshots`.
       (Without login, Instagram's login page is the expected screenshot.)
-- [ ] CI keeps producing the unsigned device `.ipa` artifact (used for Sideloadly installs).
-- [ ] `scripts/build-userscripts.mjs` regenerates `testing/*.user.js` from friction.js + headers.
-- [ ] Playwright **WebKit** tests (`tests/`) run the engine against a local fixture page that fakes
+- [x] CI keeps producing the unsigned device `.ipa` artifact (used for Sideloadly installs).
+- [x] `scripts/build-userscripts.mjs` regenerates `testing/*.user.js` from friction.js + headers.
+- [x] Playwright **WebKit** tests (`tests/`) run the engine against a local fixture page that fakes
       Instagram (a `/reels/` path, `<video>` elements, an XHR with an `x-fb-friendly-name` header).
       Cover: video hidden until released, loading overlay shown then removed, feed request delayed,
       like-mutation request NOT delayed, OFF day = no friction, no errors thrown.
-- [ ] CI runs those tests too.
+- [x] CI runs those tests too.
 
 ### Phase 2 — TestFlight-ready
 Bundle ID `com.maxlin.friction` (team ID via build setting placeholder), AppIcon asset catalog

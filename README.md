@@ -20,19 +20,54 @@ The session clock resets after 10 minutes away. Intensity (Off / Light / Normal 
 ## Status & roadmap
 
 - ✅ v1 app shell, friction engine, desktop + Safari userscript versions, experiment mode + analysis
-- ⏳ **Phase 1: feedback loop**: CI simulator screenshots, WebKit engine tests, userscript generator
+- ✅ **Phase 1: feedback loop**: CI simulator screenshots, WebKit engine tests, userscript generator
 - ⏳ **Phase 2: TestFlight-ready**: bundle ID, icon, privacy manifest, CI upload
 - ⏳ **Phase 3: hub**: Instagram + YouTube Shorts
 - 🕓 **Later: Screen Time block + redirect** (waiting on Apple's Family Controls approval)
 
 Details and acceptance criteria: [CLAUDE.md](CLAUDE.md).
 
+## Testing and CI
+
+**Locally (Windows is fine):**
+
+```
+npm ci                         # once
+npx playwright install webkit  # once
+npm test                       # 26 WebKit tests of the engine against a fake Instagram page (~20 s)
+npm run build:userscripts      # regenerate testing/*.user.js after changing friction.js
+npm run check:userscripts      # fails if the userscripts are out of date
+```
+
+The tests (`tests/`) load `friction.js` into WebKit on a local page that fakes instagram.com
+(`/reels/`, `/`, `/explore/`, `/direct/...`) with `<video>` elements and fetch/XHR requests. They use a
+fake clock, so delays don't take real time. They check that videos stay hidden until released, that
+the loading overlay comes and goes, that feed requests are held and likes/comments/follows are not,
+that OFF days have no friction, that DMs/profiles/posts/settings are never slowed, and that nothing
+throws. Windows WebKit can't play video, so a small shim stands in for `play()`/`pause()`; real
+playback (frozen frame without Instagram's pause icon) can only be checked on a phone.
+
+**On every push** ([.github/workflows/build.yml](.github/workflows/build.yml)):
+
+| Job | Runner | What it does |
+|---|---|---|
+| `engine-tests` | Linux | userscripts up to date + the Playwright suite; on failure uploads `playwright-report` |
+| `ios` | macOS | unsigned device build → artifact **Friction-unsigned-ipa**; simulator build → boots an iPhone simulator, launches the app, takes 4 screenshots → artifact **screenshots** |
+
+The macOS job only runs when the app bundle can change (`Friction/**`, `project.yml`, workflows) or
+when started by hand (Actions → build → Run workflow). Docs-only pushes run nothing. Without a login,
+the screenshots show Instagram's logged-out landing page; that's expected.
+
 ## Working on this with Claude Code
 
-`CLAUDE.md` holds the standing project rules; Claude Code loads it every session.
+`CLAUDE.md` holds the standing project rules; Claude Code loads it every session, and
+[DESIGN.md](DESIGN.md) holds the design/feel principles.
 `.claude/skills/ci-loop/` is the build-review loop: push → GitHub's Mac builds → read failures and
-screenshots → fix → repeat. Requirements on your machine: **git**, **Node.js**, and the
-**GitHub CLI** (`winget install GitHub.cli`, then `gh auth login`).
+screenshots → fix → repeat. `.claude/agents/` has three helpers (`engine-dev`, `ios-ci`, `reviewer`),
+and hooks in `.claude/settings.json` block edits to generated files, HTML-string DOM APIs, secrets and
+force-pushes, and ask before feel-default changes or pushes to main.
+Requirements on your machine: **git**, **Node.js**, and the **GitHub CLI**
+(`winget install GitHub.cli`, then `gh auth login`).
 
 ## Getting it on your iPhone from Windows (free)
 
