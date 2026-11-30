@@ -69,7 +69,7 @@ Done when all of these work and are documented in README.md:
 - [x] CI builds for the **simulator**, boots an iPhone simulator, installs + launches the app, waits,
       takes screenshots with `xcrun simctl io booted screenshot`, uploads them as artifact `screenshots`.
       (Without login, Instagram's login page is the expected screenshot.)
-- [x] CI keeps producing the unsigned device `.ipa` artifact (used for Sideloadly installs).
+- [x] CI keeps producing the unsigned device `.ipa` artifact (sideloaded with Impactor).
 - [x] `scripts/build-userscripts.mjs` regenerates `testing/*.user.js` from friction.js + headers.
 - [x] Playwright **WebKit** tests (`tests/`) run the engine against a local fixture page that fakes
       Instagram (a `/reels/` path, `<video>` elements, an XHR with an `x-fb-friendly-name` header).
