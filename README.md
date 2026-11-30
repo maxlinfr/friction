@@ -71,26 +71,25 @@ Requirements on your machine: **git**, **Node.js**, and the **GitHub CLI**
 
 ## Getting it on your iPhone from Windows (free)
 
-GitHub's Macs build it; Sideloadly installs it.
+GitHub's Macs build it; [Impactor](https://github.com/khcrysalis/impactor) (formerly Plume Impactor,
+free and open source) signs and installs it.
 
-1. Push to GitHub. In the **Actions** tab, open the latest `build` run and download **Friction-unsigned-ipa**.
-2. On Windows install **iTunes** and **iCloud** from apple.com (not the Microsoft Store), then **Sideloadly** from sideloadly.io.
+1. In the **Actions** tab, open the latest `build` run that has a green `ios` job and download
+   **Friction-unsigned-ipa** (unzip it to get `Friction-unsigned.ipa`).
+2. On Windows 10+, install **iTunes** from apple.com (not the Microsoft Store; Impactor needs its
+   drivers to see the phone), then **Impactor** from its
+   [GitHub releases](https://github.com/khcrysalis/impactor/releases). Use only that page: you'll give it an Apple ID.
 3. **Use a spare Apple ID for signing**, not your main one. Create one at account.apple.com with a different email.
-   Your phone stays signed into your main account; the spare one is only ever typed into Sideloadly.
-4. Plug in the iPhone, drag the .ipa into Sideloadly, enter the spare Apple ID, Start.
+   Your phone stays signed into your main account; the spare one is only ever typed into Impactor.
+4. Close iTunes/iCloud, plug in and unlock the iPhone (tap **Trust** if asked), open Impactor, sign in with
+   the spare Apple ID, select the `.ipa` and install.
 5. On the phone: **Settings → Privacy & Security → Developer Mode → On** (restart), then
    **Settings → General → VPN & Device Management** → trust the spare account.
 
-Free signing expires after **7 days**; re-run Sideloadly (app data is kept).
-
-## Running it with friends (free, iPhone, no App Store)
-
-`testing/friction-friends.user.js` runs the same engine in iPhone Safari via the free
-**Userscripts** extension, in **experiment mode**: each day is randomly ON or OFF per person,
-and sessions are logged locally either way. Setup steps for friends: [FRIENDS.md](FRIENDS.md).
-Collect everyone's "Copy results" codes into `results.txt`, then run
-`python analysis/summarize.py results.txt` for per-person numbers, the average effect, and a
-permutation-test p-value. (The install link needs this repo to be public.)
+Free signing expires after **7 days**; re-install with Impactor (app data is kept).
+Impactor keeps its signing keys on this PC; don't wipe its data casually, because each new key uses up
+one of the free Apple ID's few certificate slots. If it misbehaves: run it as Administrator, install the
+Visual C++ Redistributable, and check whether your antivirus is blocking it.
 
 ## Shipping to other people
 
