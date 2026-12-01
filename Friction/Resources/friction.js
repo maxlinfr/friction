@@ -56,6 +56,7 @@
     colour: 'Colour drain',
     springBack: 'Sticky swipes (Reels)',
     dock: 'UI: Reels dock + lower tab bar',
+    appNag: 'UI: dismiss "open the app" popups',
   };
   const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
   applyEffects();
@@ -162,6 +163,7 @@
       lsSet(STORE, JSON.stringify(s));
       applyVisuals();
       syncSurfaceAttr();
+      dismissAppNag();
       if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
       ensureTuneButton();
     } catch (_) {}
@@ -334,15 +336,28 @@
     const R = 'html[data-fr-dock][data-fr-s="reels"] ';
     const st = document.createElement('style');
     st.setAttribute('data-fr-dock-css', '');
+    const D = 'html[data-fr-dock] ';
+    // Fade, never snap (DESIGN.md): the dock eases in and out when entering/leaving Reels. Only
+    // then (data-fr-dock-anim, ~0.4 s): a tab bar Instagram just rebuilt must restyle instantly,
+    // or it would fade in from white on every tab tap.
+    const A = 'html[data-fr-dock][data-fr-dock-anim] ';
     st.textContent =
-      'html[data-fr-dock] [data-fr-tabbar]{padding-bottom:' + DOCK.tabPad + 'px !important}' +
-      R + '[data-fr-reelbox]{bottom:0 !important}' +
-      R + '[id^="clipsoverlay"]{padding-bottom:' + (DOCK.uiPad + DOCK.barH) + 'px !important}' +
-      R + '[data-fr-tabbar],' + R + '[data-fr-tabbg]{background:transparent !important;border-color:transparent !important;box-shadow:none !important}' +
-      R + '[data-fr-tabbar]::before{content:"";position:absolute;left:0;right:0;bottom:0;top:-24px;z-index:-1;' +
-        'pointer-events:none;background:linear-gradient(to top,rgba(0,0,0,.92),rgba(0,0,0,.6) 55%,rgba(0,0,0,0));' +
-        '-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);' +
+      D + '[data-fr-tabbar]{padding-bottom:' + DOCK.tabPad + 'px !important}' +
+      A + '[data-fr-tabbar],' + A + '[data-fr-tabbg]{transition:background-color .25s ease,border-color .25s ease}' +
+      A + '[data-fr-tabbar] svg,' + A + '[data-fr-tabbar] svg *{transition:color .25s ease,fill .25s ease,stroke .25s ease}' +
+      A + '[data-fr-tabbar]::before{transition:opacity .25s ease}' +
+      D + '[data-fr-tabbar]::before{content:"";position:absolute;left:0;right:0;bottom:0;top:-24px;z-index:-1;' +
+        'pointer-events:none;opacity:0;' +
+        'background:linear-gradient(to top,rgba(0,0,0,.92),rgba(0,0,0,.6) 55%,rgba(0,0,0,0));' +
         '-webkit-mask-image:linear-gradient(to top,#000 55%,transparent);mask-image:linear-gradient(to top,#000 55%,transparent)}' +
+      R + '[data-fr-tabbar]::before{opacity:1;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}' +
+      // The scroller may carry a fixed height as well as bottom: 79px; both must go.
+      R + '[data-fr-reelbox]{bottom:0 !important;height:auto !important;max-height:none !important}' +
+      R + '[id^="clipsoverlay"]{padding-bottom:' + (DOCK.uiPad + DOCK.barH) + 'px !important}' +
+      // Behind the video is black, not Instagram's white page, so no gap can read as a white band.
+      'html[data-fr-dock][data-fr-s="reels"],' + R + 'body{background:#000 !important}' +
+      R + '[data-fr-pagebg]{background:transparent !important}' +
+      R + '[data-fr-tabbar],' + R + '[data-fr-tabbg]{background:transparent !important;border-color:transparent !important;box-shadow:none !important}' +
       R + '[data-fr-tabbar] svg{color:#fff !important}' +
       R + '[data-fr-tabbar] svg [fill]:not([fill="none"]){fill:#fff !important}' +
       R + '[data-fr-tabbar] svg [stroke]:not([stroke="none"]){stroke:#fff !important}';
@@ -364,15 +379,30 @@
     }
     return best;
   }
-  function syncDock() {
+  // A full-width layer that paints a background (not a badge or avatar).
+  const paintsBg = (n) => n.getBoundingClientRect().width >= innerWidth * 0.9 &&
+    getComputedStyle(n).backgroundColor !== 'rgba(0, 0, 0, 0)';
+  function scanBar() {
+    if (!tabBar) return;
+    for (const n of tabBar.querySelectorAll('div:not([data-fr-tabbg])')) if (paintsBg(n)) n.setAttribute('data-fr-tabbg', '');
+    const pg = tabBar.parentElement; // Instagram's white page wrapper, seen behind the Reels dock
+    if (pg && pg !== document.body && !pg.hasAttribute('data-fr-pagebg') && paintsBg(pg)) pg.setAttribute('data-fr-pagebg', '');
+  }
+  function syncDock(rescan) {
     try {
       const root = document.documentElement;
       if (!root) return;
       const s = surface() || 'none';
       root.toggleAttribute('data-fr-dock', !!EFFECTS.dock);
+      if (root.getAttribute('data-fr-s') !== s) { // a page change: let the dock fade
+        root.setAttribute('data-fr-dock-anim', '');
+        clearTimeout(syncDock.animT);
+        syncDock.animT = setTimeout(() => { try { root.removeAttribute('data-fr-dock-anim'); } catch (_) {} }, 400);
+      }
       root.setAttribute('data-fr-s', s);
       if (!EFFECTS.dock || !document.body) return;
       ensureDockCss();
+      watchDock();
       if (!tabBar || !tabBar.isConnected) {
         tabBar = null;
         const link = document.querySelector('a[href="/explore/"], a[href="/reels/"]');
@@ -380,15 +410,11 @@
         if (bar && bar.getBoundingClientRect().bottom >= innerHeight - 2) {
           tabBar = bar;
           bar.setAttribute('data-fr-tabbar', '');
+          rescan = true;
           log('dock: tab bar', JSON.stringify(rectOf(bar)));
         }
       }
-      if (tabBar) { // full-width layers inside it that paint its background (not badges/avatars)
-        for (const n of tabBar.querySelectorAll('div:not([data-fr-tabbg])')) {
-          if (n.getBoundingClientRect().width >= innerWidth * 0.9 &&
-            getComputedStyle(n).backgroundColor !== 'rgba(0, 0, 0, 0)') n.setAttribute('data-fr-tabbg', '');
-        }
-      }
+      if (rescan) scanBar();
       if (s === 'reels' && (!reelBox || !reelBox.isConnected)) {
         reelBox = null;
         const v = biggestVideo();
@@ -402,7 +428,49 @@
       // Instagram renders a new page's elements a moment after the URL changes: look again soon.
       if (s !== dockSurface) {
         dockSurface = s;
-        for (const ms of [150, 500, 1200]) setTimeout(() => { try { syncDock(); } catch (_) {} }, ms);
+        for (const ms of [150, 500, 1200]) setTimeout(() => { try { syncDock(true); } catch (_) {} }, ms);
+      }
+    } catch (_) {}
+  }
+  // Instagram rebuilds the tab bar on every tab tap. Re-tag it in the mutation callback (a
+  // microtask, before the next paint) so it never shows a frame of its original height/colour.
+  // Anything else waits at least 250 ms between checks, to stay cheap on a busy page.
+  let dockObs = null, lastObs = 0;
+  function watchDock() {
+    if (dockObs || !document.body || typeof MutationObserver !== 'function') return;
+    dockObs = new MutationObserver((ms) => {
+      try {
+        const lost = !!tabBar && !tabBar.isConnected;
+        const inBar = !!tabBar && !lost && ms.some((m) => tabBar.contains(m.target));
+        if (lost || inBar) { syncDock(true); return; }
+        const t = now();
+        if (t - lastObs < 250) return;
+        lastObs = t;
+        syncDock(false);
+        dismissAppNag();
+      } catch (_) {}
+    });
+    dockObs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // ------------------------------------- UI: dismiss "open the app" popups
+  // Instagram's web app keeps asking to switch to the native app. In a dialog/sheet whose text is
+  // about the app, press its own "Not now" / close button, once per popup. English UI only.
+  const NAG_TEXT = /open (the )?(instagram )?app|use the app|get the (instagram )?app|open instagram|in the (instagram )?app|switch to the app/i;
+  const NAG_CLOSE = /^(not now|close|dismiss|cancel|no thanks|continue (on|in) (the )?(web|browser)|stay on (the )?(web|browser))$/i;
+  function dismissAppNag() {
+    try {
+      if (!EFFECTS.appNag || !document.body) return;
+      for (const d of document.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) {
+        if (d.__frNag || d.closest('[data-fr-tune]')) continue;
+        if (!NAG_TEXT.test(String(d.innerText || d.textContent || '').slice(0, 600))) continue;
+        const btn = [...d.querySelectorAll('button,[role="button"],a,div[tabindex]')].find((b) =>
+          NAG_CLOSE.test(String(b.innerText || b.textContent || '').trim()) ||
+          /^(close|dismiss)$/i.test(String(b.getAttribute('aria-label') || '').trim()));
+        if (!btn) continue;
+        d.__frNag = true;
+        btn.click();
+        log('app popup dismissed via', JSON.stringify(String(btn.innerText || btn.getAttribute('aria-label') || '').trim().slice(0, 30)));
       }
     } catch (_) {}
   }
@@ -638,7 +706,15 @@
         if (ours(e)) return false;
         const p = getComputedStyle(e).position;
         return p === 'fixed' || p === 'sticky';
-      }).slice(0, 20).map(describe);
+      }).slice(0, 20).map((e) => Object.assign(describe(e), { text: String(e.innerText || '').trim().slice(0, 60) }));
+    } catch (_) {}
+    try { // popups/sheets, with their text and buttons, for the "open the app" dismisser
+      out.dialogs = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')]
+        .filter((d) => !ours(d)).slice(0, 5).map((d) => Object.assign(describe(d), {
+          text: String(d.innerText || '').trim().slice(0, 160),
+          buttons: [...d.querySelectorAll('button,[role="button"],a')].slice(0, 8)
+            .map((b) => String(b.innerText || b.getAttribute('aria-label') || '').trim().slice(0, 30)),
+        }));
     } catch (_) {}
     return out;
   }

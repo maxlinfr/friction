@@ -19,10 +19,15 @@ const buildBars = () => {
   badge.style.cssText = 'width:8px;height:8px;background:red';
   row.appendChild(badge);
   bar.appendChild(row);
-  document.body.appendChild(bar);
+  const page = document.createElement('div'); // Instagram's white page wrapper around the bar
+  page.id = 'pagewrap';
+  page.style.cssText = 'background:#fff;width:100%';
+  page.appendChild(bar);
+  document.body.appendChild(page);
   const box = document.getElementById('v1').closest('main') || document.body.firstElementChild;
   box.id = box.id || 'reelbox';
-  box.style.cssText += ';position:fixed;left:0;right:0;top:0;bottom:79px;overflow:hidden';
+  // Fixed with bottom AND an explicit height (the owner's phone: the height wins over bottom).
+  box.style.cssText += ';position:fixed;left:0;right:0;top:0;bottom:79px;height:calc(100% - 79px);overflow:hidden';
   const ov = document.createElement('div');
   ov.id = 'clipsoverlay123';
   ov.style.cssText = 'position:absolute;inset:0;padding:20px 12px 20px 16px';
@@ -37,6 +42,10 @@ test('Reels: full-height scroller, transparent dock, lifted reel UI, lower tab b
   await ig.runFor(1500);
   expect(await page.evaluate(() => document.documentElement.getAttribute('data-fr-s'))).toBe('reels');
   expect(await css(page, '#' + boxId, 'bottom')).toBe('0px');
+  const vh = await page.evaluate(() => innerHeight);
+  expect(await page.evaluate((id) => document.getElementById(id).getBoundingClientRect().height, boxId)).toBe(vh);
+  expect(await css(page, '#pagewrap', 'backgroundColor')).toBe('rgba(0, 0, 0, 0)');
+  expect(await css(page, 'body', 'backgroundColor')).toBe('rgb(0, 0, 0)');
   expect(await css(page, '#tabbar', 'paddingBottom')).toBe('20px');
   expect(await css(page, '#tabbar', 'backgroundColor')).toBe('rgba(0, 0, 0, 0)');
   expect(await css(page, '#tabrow', 'backgroundColor')).toBe('rgba(0, 0, 0, 0)');
@@ -54,8 +63,47 @@ test('feed: tab bar lower but still white; leaving Reels restores the bar', asyn
   await page.evaluate(() => history.pushState(null, '', '/'));
   await ig.runFor(1500);
   expect(await css(page, '#tabbar', 'paddingBottom')).toBe('20px');
-  expect(await css(page, '#tabbar', 'backgroundColor')).toBe('rgb(255, 255, 255)');
-  expect(await css(page, '#tabbar svg', 'color')).not.toBe('rgb(255, 255, 255)');
+  // The dock fades back out (a CSS transition in real time), so wait for it to finish.
+  await expect.poll(() => css(page, '#tabbar', 'backgroundColor')).toBe('rgb(255, 255, 255)');
+  await expect.poll(() => css(page, '#tabbar svg', 'color')).not.toBe('rgb(255, 255, 255)');
+});
+
+test('a rebuilt tab bar (every tab tap) is styled before the next paint, not on the next tick', async ({ ig, page }) => {
+  await ig.open('/reels/');
+  await page.evaluate(buildBars);
+  await ig.runFor(1500);
+  // Replace the bar like Instagram does, then read styles after only a microtask: no clock tick.
+  const pad = await page.evaluate(async () => {
+    const old = document.getElementById('tabbar');
+    const nb = old.cloneNode(true);
+    for (const n of [nb, ...nb.querySelectorAll('*')]) { n.removeAttribute('data-fr-tabbar'); n.removeAttribute('data-fr-tabbg'); }
+    old.replaceWith(nb);
+    await Promise.resolve();
+    return [getComputedStyle(nb).paddingBottom, getComputedStyle(nb).backgroundColor, getComputedStyle(nb.firstChild).backgroundColor];
+  });
+  expect(pad).toEqual(['20px', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
+});
+
+test('an "open the app" popup is dismissed with its own Not now button; other dialogs are left alone', async ({ ig, page }) => {
+  await ig.open('/');
+  await page.evaluate(() => {
+    const mk = (id, text, btn) => {
+      const d = document.createElement('div');
+      d.id = id;
+      d.setAttribute('role', 'dialog');
+      d.appendChild(document.createElement('p')).textContent = text;
+      const b = d.appendChild(document.createElement('button'));
+      b.textContent = btn;
+      b.onclick = () => d.remove();
+      document.body.appendChild(d);
+    };
+    mk('nag', 'See this post in the app. Open Instagram', 'Not now');
+    mk('other', 'Unfollow this account?', 'Cancel');
+  });
+  await ig.runFor(1500);
+  expect(await page.evaluate(() => !!document.getElementById('nag'))).toBe(false);
+  expect(await page.evaluate(() => !!document.getElementById('other'))).toBe(true);
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/app popup dismissed via "Not now"/);
 });
 
 test('dock switched off in the tuning panel: Instagram\'s bars untouched', async ({ ig, page }) => {
