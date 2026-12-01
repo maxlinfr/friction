@@ -79,8 +79,10 @@ free and open source) signs and installs it.
 2. On Windows 10+, install **iTunes** from apple.com (not the Microsoft Store; Impactor needs its
    drivers to see the phone), then **Impactor** from its
    [GitHub releases](https://github.com/khcrysalis/impactor/releases). Use only that page: you'll give it an Apple ID.
-3. **Use a spare Apple ID for signing**, not your main one. Create one at account.apple.com with a different email.
+3. **Use a spare Apple ID for signing**, not your main or family one. Create one at account.apple.com with a different email.
    Your phone stays signed into your main account; the spare one is only ever typed into Impactor.
+   Impactor signs in by pretending to be a Mac, so a **"MacBook Pro" appears in that Apple ID's device list**.
+   That's expected. With a spare ID it never shows up on your real account.
 4. Close iTunes/iCloud, plug in and unlock the iPhone (tap **Trust** if asked), open Impactor, sign in with
    the spare Apple ID, select the `.ipa` and install.
 5. On the phone: **Settings → Privacy & Security → Developer Mode → On** (restart), then
@@ -90,6 +92,9 @@ Free signing expires after **7 days**; re-install with Impactor (app data is kep
 Impactor keeps its signing keys on this PC; don't wipe its data casually, because each new key uses up
 one of the free Apple ID's few certificate slots. If it misbehaves: run it as Administrator, install the
 Visual C++ Redistributable, and check whether your antivirus is blocking it.
+If it **opens and closes instantly** on a laptop with an NVIDIA GPU (the crash log names `nvoglv64.dll`),
+an old graphics driver is crashing it. Update the NVIDIA driver, or run `setx WGPU_BACKEND dx12` once and
+reopen Impactor.
 
 ## Shipping to other people
 
