@@ -71,6 +71,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     lateAudio: 'Audio arrives late',
     colour: 'Colour drain',
     springBack: 'Sticky swipes (Reels)',
+    dock: 'UI: Reels dock + lower tab bar',
   };
   const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
   applyEffects();
@@ -328,7 +329,98 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       document.documentElement.toggleAttribute('data-fr-v',
         ACTIVE && (s === 'reels' || (s === 'feed' && !EFFECTS.feedTap)));
     } catch (_) {}
+    syncDock();
     syncSurfaceMsg();
+  }
+
+  // ------------------------------------------ UI: Reels dock + lower tab bar
+  // Not friction: styling of Instagram's own bars (owner design, 2026-12-01). Applied on every
+  // day and intensity, so experiment ON/OFF days look the same. On Reels the video runs the full
+  // height and the tab bar becomes a dock: black fading to clear, blurring the video behind,
+  // with white icons; the reel's own caption/buttons are lifted above it. Everywhere, the tab
+  // bar's home-indicator padding shrinks so the icons sit a little lower.
+  // Elements are found by structure (the fixed ancestor of the Explore/Reels tab link; the fixed
+  // ancestor of the main reel video), never by Instagram's generated class names. Layout from
+  // the owner's phone (402x874): tab bar fixed, 50 px of icons + 34 px padding; Reels scroller
+  // fixed with bottom: 79px; each reel 874 px tall with its UI in [id^="clipsoverlay"].
+  const DOCK = { tabPad: 20, barH: 70, uiPad: 20 }; // barH = 50 px of icons + tabPad
+  let dockCss = false, tabBar = null, reelBox = null, dockSurface = null;
+  function ensureDockCss() {
+    if (dockCss) return;
+    const R = 'html[data-fr-dock][data-fr-s="reels"] ';
+    const st = document.createElement('style');
+    st.setAttribute('data-fr-dock-css', '');
+    st.textContent =
+      'html[data-fr-dock] [data-fr-tabbar]{padding-bottom:' + DOCK.tabPad + 'px !important}' +
+      R + '[data-fr-reelbox]{bottom:0 !important}' +
+      R + '[id^="clipsoverlay"]{padding-bottom:' + (DOCK.uiPad + DOCK.barH) + 'px !important}' +
+      R + '[data-fr-tabbar],' + R + '[data-fr-tabbg]{background:transparent !important;border-color:transparent !important;box-shadow:none !important}' +
+      R + '[data-fr-tabbar]::before{content:"";position:absolute;left:0;right:0;bottom:0;top:-24px;z-index:-1;' +
+        'pointer-events:none;background:linear-gradient(to top,rgba(0,0,0,.92),rgba(0,0,0,.6) 55%,rgba(0,0,0,0));' +
+        '-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);' +
+        '-webkit-mask-image:linear-gradient(to top,#000 55%,transparent);mask-image:linear-gradient(to top,#000 55%,transparent)}' +
+      R + '[data-fr-tabbar] svg{color:#fff !important}' +
+      R + '[data-fr-tabbar] svg [fill]:not([fill="none"]){fill:#fff !important}' +
+      R + '[data-fr-tabbar] svg [stroke]:not([stroke="none"]){stroke:#fff !important}';
+    (document.head || document.documentElement).appendChild(st);
+    dockCss = true;
+  }
+  function fixedAncestor(e) {
+    for (let n = e; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      if (getComputedStyle(n).position === 'fixed') return n;
+    }
+    return null;
+  }
+  function biggestVideo() {
+    let best = null, area = 0;
+    for (const v of document.querySelectorAll('video')) {
+      const r = v.getBoundingClientRect();
+      const vis = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) * r.width;
+      if (vis > area) { area = vis; best = v; }
+    }
+    return best;
+  }
+  function syncDock() {
+    try {
+      const root = document.documentElement;
+      if (!root) return;
+      const s = surface() || 'none';
+      root.toggleAttribute('data-fr-dock', !!EFFECTS.dock);
+      root.setAttribute('data-fr-s', s);
+      if (!EFFECTS.dock || !document.body) return;
+      ensureDockCss();
+      if (!tabBar || !tabBar.isConnected) {
+        tabBar = null;
+        const link = document.querySelector('a[href="/explore/"], a[href="/reels/"]');
+        const bar = link && fixedAncestor(link);
+        if (bar && bar.getBoundingClientRect().bottom >= innerHeight - 2) {
+          tabBar = bar;
+          bar.setAttribute('data-fr-tabbar', '');
+          log('dock: tab bar', JSON.stringify(rectOf(bar)));
+        }
+      }
+      if (tabBar) { // full-width layers inside it that paint its background (not badges/avatars)
+        for (const n of tabBar.querySelectorAll('div:not([data-fr-tabbg])')) {
+          if (n.getBoundingClientRect().width >= innerWidth * 0.9 &&
+            getComputedStyle(n).backgroundColor !== 'rgba(0, 0, 0, 0)') n.setAttribute('data-fr-tabbg', '');
+        }
+      }
+      if (s === 'reels' && (!reelBox || !reelBox.isConnected)) {
+        reelBox = null;
+        const v = biggestVideo();
+        const box = v && fixedAncestor(v);
+        if (box && box !== tabBar) {
+          reelBox = box;
+          box.setAttribute('data-fr-reelbox', '');
+          log('dock: reels box', JSON.stringify(rectOf(box)));
+        }
+      }
+      // Instagram renders a new page's elements a moment after the URL changes: look again soon.
+      if (s !== dockSurface) {
+        dockSurface = s;
+        for (const ms of [150, 500, 1200]) setTimeout(() => { try { syncDock(); } catch (_) {} }, ms);
+      }
+    } catch (_) {}
   }
 
   // ------------------------------------- messages to the app: surface + heavy scroll
