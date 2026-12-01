@@ -429,7 +429,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
         tabBar = null;
         const link = document.querySelector('a[href="/explore/"], a[href="/reels/"]');
         const bar = link && fixedAncestor(link);
-        if (bar && bar.getBoundingClientRect().bottom >= innerHeight - 2) {
+        // A full-width bar along the bottom: the phone layout's tab bar. (On desktop Instagram the
+        // fixed ancestor is the left sidebar, which must never be restyled.)
+        const br = bar && bar.getBoundingClientRect();
+        if (bar && br.bottom >= innerHeight - 2 && br.width >= innerWidth * 0.9 && br.height < innerHeight / 3) {
           tabBar = bar;
           bar.setAttribute('data-fr-tabbar', '');
           rescan = true;
@@ -466,7 +469,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     dockObs = new MutationObserver((ms) => {
       try {
         const lost = !!tabBar && !tabBar.isConnected;
-        const inBar = !!tabBar && !lost && ms.some((m) => tabBar.contains(m.target));
+        // Only new nodes inside the bar need an immediate restyle (a badge toggling attributes
+        // doesn't); cheapest checks first, stop at the first hit.
+        const inBar = !!tabBar && !lost && ms.some((m) => m.addedNodes.length > 0 &&
+          (m.target === tabBar || tabBar.contains(m.target)));
         if (lost || inBar) { syncDock(true); return; }
         const t = now();
         if (t - lastObs < 250) return;
@@ -481,21 +487,32 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   // ------------------------------------- UI: dismiss "open the app" popups
   // Instagram's web app keeps asking to switch to the native app. In a dialog/sheet whose text is
   // about the app, press its own "Not now" / close button, once per popup. English UI only.
-  const NAG_TEXT = /open (the )?(instagram )?app|use the app|get the (instagram )?app|open instagram|in the (instagram )?app|switch to the app/i;
-  const NAG_CLOSE = /^(not now|close|dismiss|cancel|no thanks|continue (on|in) (the )?(web|browser)|stay on (the )?(web|browser))$/i;
+  // Strict on purpose (DESIGN.md: never touch what matters). Only a SHORT popup (little text, few
+  // buttons, no text box) whose text is about switching to the app, never on DMs or account
+  // pages, and only via a "Not now"-style button: never "Cancel", which can belong to a real
+  // confirmation. textContent (no forced layout); a popup is re-read only when it changes.
+  const NAG_TEXT = /open (the )?(instagram )?app|use the (instagram )?app|get the (instagram )?app|switch to the (instagram )?app|open instagram|(see|watch|view) (this|more|it).{0,40}in the (instagram )?app/i;
+  const NAG_CLOSE = /^(not now|no thanks|close|continue (on|in) (the )?(web|browser)|stay on (the )?(web|browser)|use (the )?web( version)?)$/i;
+  const NAG_NEVER = /^\/(direct|accounts)\//;
   function dismissAppNag() {
     try {
-      if (!EFFECTS.appNag || !document.body) return;
+      if (!EFFECTS.appNag || !document.body || NAG_NEVER.test(location.pathname)) return;
       for (const d of document.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) {
         if (d.__frNag || d.closest('[data-fr-tune]')) continue;
-        if (!NAG_TEXT.test(String(d.innerText || d.textContent || '').slice(0, 600))) continue;
-        const btn = [...d.querySelectorAll('button,[role="button"],a,div[tabindex]')].find((b) =>
-          NAG_CLOSE.test(String(b.innerText || b.textContent || '').trim()) ||
-          /^(close|dismiss)$/i.test(String(b.getAttribute('aria-label') || '').trim()));
+        const text = String(d.textContent || '').replace(/\s+/g, ' ').trim();
+        const sig = d.childElementCount + ':' + text.length;
+        if (d.__frNagSig === sig) continue; // already checked, unchanged
+        d.__frNagSig = sig;
+        if (text.length > 300 || !NAG_TEXT.test(text)) continue;
+        if (d.querySelector('textarea,input,[contenteditable],[role="textbox"]')) continue;
+        const btns = [...d.querySelectorAll('button,[role="button"],a')];
+        if (btns.length > 4) continue;
+        const btn = btns.find((b) => NAG_CLOSE.test(String(b.textContent || '').replace(/\s+/g, ' ').trim()) ||
+          /^close$/i.test(String(b.getAttribute('aria-label') || '').trim()));
         if (!btn) continue;
         d.__frNag = true;
         btn.click();
-        log('app popup dismissed via', JSON.stringify(String(btn.innerText || btn.getAttribute('aria-label') || '').trim().slice(0, 30)));
+        log('app popup dismissed via', JSON.stringify(String(btn.textContent || btn.getAttribute('aria-label') || '').trim().slice(0, 30)));
       }
     } catch (_) {}
   }

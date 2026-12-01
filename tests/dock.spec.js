@@ -110,6 +110,69 @@ test('an "open the app" popup is dismissed with its own Not now button; other di
   expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/app popup dismissed via "Not now"/);
 });
 
+// Dialogs that must NEVER be auto-closed, even though they mention the app (strict by design).
+const KEEP = {
+  'a comments sheet where a comment says "just use the app"': (d) => {
+    d.appendChild(document.createElement('p')).textContent = 'bob: just use the app lol';
+    d.appendChild(document.createElement('textarea'));
+    const x = d.appendChild(document.createElement('button')); x.setAttribute('aria-label', 'Close');
+  },
+  'a delete confirmation mentioning the app, with Cancel': (d) => {
+    d.appendChild(document.createElement('p')).textContent = 'Delete post? You can restore it in the Instagram app.';
+    d.appendChild(document.createElement('button')).textContent = 'Delete';
+    d.appendChild(document.createElement('button')).textContent = 'Cancel';
+  },
+  'a long post modal whose caption says "open the app"': (d) => {
+    d.appendChild(document.createElement('p')).textContent = 'open the app to see more. ' + 'caption words '.repeat(40);
+    d.appendChild(document.createElement('button')).textContent = 'Not now';
+  },
+};
+for (const [name, build] of Object.entries(KEEP)) {
+  test(`never auto-closed: ${name}`, async ({ ig, page }) => {
+    await ig.open('/');
+    await page.evaluate((src) => {
+      const d = document.createElement('div');
+      d.id = 'keep';
+      d.setAttribute('role', 'dialog');
+      document.body.appendChild(d);
+      (0, eval)('(' + src + ')')(d);
+      for (const b of d.querySelectorAll('button')) b.onclick = () => d.remove();
+    }, build.toString());
+    await ig.runFor(2000);
+    expect(await page.evaluate(() => !!document.getElementById('keep'))).toBe(true);
+  });
+}
+
+test('never auto-closed on DM pages, even a real app nag', async ({ ig, page }) => {
+  await ig.open('/direct/inbox/');
+  await page.evaluate(() => {
+    const d = document.createElement('div');
+    d.id = 'keep';
+    d.setAttribute('role', 'dialog');
+    d.appendChild(document.createElement('p')).textContent = 'Open the Instagram app for the best experience';
+    const b = d.appendChild(document.createElement('button')); b.textContent = 'Not now'; b.onclick = () => d.remove();
+    document.body.appendChild(d);
+  });
+  await ig.runFor(2000);
+  expect(await page.evaluate(() => !!document.getElementById('keep'))).toBe(true);
+});
+
+test('desktop layout: a fixed left sidebar holding the Explore link is never treated as the tab bar', async ({ ig, page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await ig.open('/reels/');
+  await page.evaluate(() => {
+    const side = document.createElement('div');
+    side.id = 'sidebar';
+    side.style.cssText = 'position:fixed;left:0;top:0;bottom:0;width:240px;background:#fff;padding-bottom:12px';
+    const a = side.appendChild(document.createElement('a')); a.href = '/explore/'; a.textContent = 'Explore';
+    document.body.appendChild(side);
+  });
+  await ig.runFor(1500);
+  expect(await page.evaluate(() => document.getElementById('sidebar').hasAttribute('data-fr-tabbar'))).toBe(false);
+  expect(await css(page, '#sidebar', 'paddingBottom')).toBe('12px');
+  expect(await css(page, '#sidebar', 'backgroundColor')).toBe('rgb(255, 255, 255)');
+});
+
 // Real iPhone sizes: SE (no home indicator), 14, 16 Pro (owner), Pro Max.
 for (const [w, h, sab, name] of [[375, 667, 0, 'iPhone SE'], [390, 844, 34, 'iPhone 14'],
   [402, 874, 34, 'iPhone 16 Pro'], [430, 932, 34, 'iPhone Pro Max']]) {
