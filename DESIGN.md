@@ -15,7 +15,8 @@ them. Changing one is a conversation with the owner, not an implementation detai
 5. **Fade, never snap.** Visual changes transition (colour returns over 2 s when you leave a surface).
 6. **Never touch what matters.** DMs, profiles, posting, stories you open on purpose, settings and
    login: zero friction, always. A mutation request (like, comment, follow) is never delayed.
-7. **No flash of the next reel.** A video stays hidden until friction releases it.
+7. **No flash of the next reel.** On Reels, a video stays hidden until friction releases it. On the
+   feed, a video shows its thumbnail and waits for a tap (see "Decided 2026-12-01" below).
 
 ## Prospective: friction redesign (agreed direction, not implemented)
 The current engine still uses the time-based ramp above. This is where it's heading. The numbers
@@ -40,6 +41,24 @@ principle 4's "grows with time on the surface".
    - Colour drain: much milder, or off. It must never feel forced or obvious.
    - Dropped: late audio and tap delay.
    - Beta only, after testing with others: temporary quality dips, and staggered Explore thumbnails.
+
+**Decided 2026-12-01, being built in the current round**
+- **Feed videos are tap-to-play.** On the feed, a video shows its thumbnail and doesn't autoplay.
+  Tapping it starts a short loading hold (tint + spinner), then it plays. This is a deliberate,
+  feed-only exception to principle 2: a feed video sits still until tapped. Reels are unchanged.
+- **The loading overlay covers only the video's visible area,** never the rest of the post.
+- **Scrolling back is free.** A reel or feed video you've already watched plays straight away when you
+  scroll back to it, like cached content on a slow connection. Friction targets *new* content;
+  rewatching isn't the doomscroll loop. Mid-video buffering still applies. If Instagram has recycled
+  the player, a fresh hold is fine, since it reads as the cache being cleared.
+- **Heavy scrolling on the feed** means momentum, not recoil. Each flick glides less far as friction
+  builds, so covering the same distance takes more swipes, while dragging still tracks the finger
+  1:1. It's done through the native scroll view's deceleration rate. Off by default until the owner
+  tunes it.
+- **Full screen.** The app draws edge to edge, under the Dynamic Island, like native Reels.
+- **Developer tools, for dev builds only:** a "Live engine" switch, so the engine updates from GitHub
+  without re-sideloading, and an on-phone tuning panel. Both must be removed for TestFlight and the
+  App Store (guideline 2.5.2).
 
 **Still to decide**
 - Does time in DMs or profiles count as "away" for decay? The proposal is yes.
