@@ -21,7 +21,13 @@ struct BrowserView: UIViewRepresentable {
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.contentInsetAdjustmentBehavior = .never   // page draws under the island
+
+        // No white flashes at launch, in light or dark mode.
+        webView.isOpaque = false
+        webView.backgroundColor = .systemBackground
+        webView.scrollView.backgroundColor = .systemBackground
+        webView.underPageBackgroundColor = .systemBackground
 
         let refresh = UIRefreshControl()
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.pullToRefresh(_:)), for: .valueChanged)
@@ -40,34 +46,61 @@ struct BrowserView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private weak var webView: WKWebView?
-        private var injectedIntensity: Double = -1
+        private var injectedSignature = ""
+        private var lastLiveCheck = Date.distantPast
 
         func attach(_ webView: WKWebView) {
             self.webView = webView
             installScripts()
+            checkLiveEngine()
             NotificationCenter.default.addObserver(
                 self, selector: #selector(didBecomeActive),
                 name: UIApplication.didBecomeActiveNotification, object: nil)
         }
 
-        /// (Re)injects config + engine. Called at launch and whenever the
-        /// intensity is changed in the Settings app.
+        /// (Re)injects config + engine. Called at launch, on settings changes and when a
+        /// newer live engine arrives. Never touches the network.
         private func installScripts() {
             guard let content = webView?.configuration.userContentController else { return }
+            let engine = FrictionSettings.currentEngine()
+            let config = FrictionSettings.configScript(engineLabel: engine.label)
             content.removeAllUserScripts()
-            content.addUserScript(WKUserScript(source: FrictionSettings.configScript(),
+            content.addUserScript(WKUserScript(source: config,
                                                injectionTime: .atDocumentStart, forMainFrameOnly: true))
-            if let engine = FrictionSettings.engineSource {
-                content.addUserScript(WKUserScript(source: engine,
+            if let source = engine.source {
+                content.addUserScript(WKUserScript(source: source,
                                                    injectionTime: .atDocumentStart, forMainFrameOnly: true))
             }
-            injectedIntensity = FrictionSettings.intensity
+            injectedSignature = signature()
+        }
+
+        /// Everything that, when changed in Settings, needs a reinstall + reload.
+        private func signature() -> String {
+            let engine = FrictionSettings.currentEngine()
+            return FrictionSettings.configScript(engineLabel: engine.stableLabel) + "|\(engine.source?.hashValue ?? 0)"   // source hash, not the dated label
         }
 
         @objc private func didBecomeActive() {
-            guard FrictionSettings.intensity != injectedIntensity else { return }
-            installScripts()
-            webView?.reload()
+            if signature() != injectedSignature {
+                installScripts()
+                webView?.reload()
+            }
+            checkLiveEngine()
+        }
+
+        /// DEV ONLY (see the live engine note in FrictionSettings). Background fetch, at most
+        /// once a minute. If the new copy changes what is injected, reinstall and reload once.
+        private func checkLiveEngine() {
+            guard FrictionSettings.liveEngineEnabled,
+                  Date().timeIntervalSince(lastLiveCheck) >= 60 else { return }
+            lastLiveCheck = Date()
+            FrictionSettings.fetchLive { [weak self] fetched in
+                guard let self = self, fetched != nil else { return }
+                if self.signature() != self.injectedSignature {
+                    self.installScripts()
+                    self.webView?.reload()
+                }
+            }
         }
 
         @objc func pullToRefresh(_ sender: UIRefreshControl) {
@@ -107,10 +140,35 @@ struct BrowserView: UIViewRepresentable {
             return nil
         }
 
+        // MARK: Engine -> Swift messages
+
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            #if DEBUG
-            print("[friction]", message.body)
-            #endif
+            guard let dict = message.body as? [String: Any], let type = dict["type"] as? String else {
+                #if DEBUG
+                print("[friction]", message.body)   // plain debug log lines
+                #endif
+                return
+            }
+            switch type {
+            case "surface":
+                // Light status bar (white text) over black Reels; default elsewhere.
+                let surface = dict["surface"] as? String
+                ShellState.setStatusStyle(surface == "reels" ? .lightContent : .default)
+            case "scroll":
+                // "Heavier scrolling": a lower deceleration rate means shorter momentum glides.
+                guard let decel = (dict["decel"] as? NSNumber)?.doubleValue, decel.isFinite else { return }
+                let clamped = min(max(decel, 0.95), 0.998)
+                webView?.scrollView.decelerationRate = UIScrollView.DecelerationRate(rawValue: CGFloat(clamped))
+            default:
+                break   // unknown types are ignored
+            }
         }
+
+        private func resetScroll() {
+            webView?.scrollView.decelerationRate = .normal
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { resetScroll() }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { resetScroll() }
     }
 }
