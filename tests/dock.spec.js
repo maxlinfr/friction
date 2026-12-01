@@ -3,7 +3,11 @@
 // The bars are built here like Instagram's on the owner's phone (layout probe, 402x874).
 import { test, expect } from './helpers.js';
 
-const buildBars = () => {
+// sab: the simulated home-indicator inset (WebKit here has no safe areas; the engine reads it
+// through --fr-sab, which defaults to env(safe-area-inset-bottom) on a phone). Default 34 px:
+// the owner's phone.
+const buildBars = (sab = 34) => {
+  document.documentElement.style.setProperty('--fr-sab', sab + 'px');
   const bar = document.createElement('div');
   bar.id = 'tabbar';
   bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;padding-bottom:34px;background:#fff;z-index:2';
@@ -105,6 +109,28 @@ test('an "open the app" popup is dismissed with its own Not now button; other di
   expect(await page.evaluate(() => !!document.getElementById('other'))).toBe(true);
   expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/app popup dismissed via "Not now"/);
 });
+
+// Real iPhone sizes: SE (no home indicator), 14, 16 Pro (owner), Pro Max.
+for (const [w, h, sab, name] of [[375, 667, 0, 'iPhone SE'], [390, 844, 34, 'iPhone 14'],
+  [402, 874, 34, 'iPhone 16 Pro'], [430, 932, 34, 'iPhone Pro Max']]) {
+  test(`device ${name} (${w}x${h}, home inset ${sab}): bar padding, lifted UI, full-height Reels`, async ({ ig, page }) => {
+    await page.setViewportSize({ width: w, height: h });
+    await ig.open('/reels/');
+    const boxId = await page.evaluate(buildBars, sab);
+    await ig.runFor(1500);
+    const pad = Math.max(0, sab - 14);
+    expect(await css(page, '#tabbar', 'paddingBottom')).toBe(pad + 'px'); // never more than the phone's own inset
+    expect(await css(page, '#clipsoverlay123', 'paddingBottom')).toBe((20 + 50 + pad) + 'px');
+    const g = await page.evaluate((id) => ({
+      box: document.getElementById(id).getBoundingClientRect().height,
+      row: document.getElementById('tabrow').getBoundingClientRect(),
+      vh: innerHeight, vw: innerWidth,
+    }), boxId);
+    expect(g.box).toBe(g.vh);
+    expect(g.row.bottom).toBeLessThanOrEqual(g.vh - pad); // icons stay above the home indicator
+    expect(g.row.width).toBe(g.vw);
+  });
+}
 
 test('dock switched off in the tuning panel: Instagram\'s bars untouched', async ({ ig, page }) => {
   await ig.open('/reels/', { config: { tuning: true }, tune: { effects: { dock: false } } });

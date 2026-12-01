@@ -345,7 +345,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   // ancestor of the main reel video), never by Instagram's generated class names. Layout from
   // the owner's phone (402x874): tab bar fixed, 50 px of icons + 34 px padding; Reels scroller
   // fixed with bottom: 79px; each reel 874 px tall with its UI in [id^="clipsoverlay"].
-  const DOCK = { tabPad: 20, barH: 70, uiPad: 20 }; // barH = 50 px of icons + tabPad
+  // Device-independent: the tab bar's bottom padding is the phone's real home-indicator inset
+  // minus `lift` (never below 0, so phones without a home indicator are unchanged), and the
+  // bar's icon-row height is measured on the device (--fr-bar). Instagram already sets
+  // viewport-fit=cover, so env() insets are real. --fr-sab can be overridden (tests).
+  const DOCK = { lift: 14, uiPad: 20 };
   let dockCss = false, tabBar = null, reelBox = null, dockSurface = null;
   function ensureDockCss() {
     if (dockCss) return;
@@ -358,7 +362,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     // or it would fade in from white on every tab tap.
     const A = 'html[data-fr-dock][data-fr-dock-anim] ';
     st.textContent =
-      D + '[data-fr-tabbar]{padding-bottom:' + DOCK.tabPad + 'px !important}' +
+      'html[data-fr-dock]{--fr-sab:env(safe-area-inset-bottom,0px);' +
+        '--fr-pad:max(0px,calc(var(--fr-sab) - ' + DOCK.lift + 'px))}' +
+      D + '[data-fr-tabbar]{padding-bottom:var(--fr-pad) !important}' +
       A + '[data-fr-tabbar],' + A + '[data-fr-tabbg]{transition:background-color .25s ease,border-color .25s ease}' +
       A + '[data-fr-tabbar] svg,' + A + '[data-fr-tabbar] svg *{transition:color .25s ease,fill .25s ease,stroke .25s ease}' +
       A + '[data-fr-tabbar]::before{transition:opacity .25s ease}' +
@@ -369,7 +375,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       R + '[data-fr-tabbar]::before{opacity:1;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}' +
       // The scroller may carry a fixed height as well as bottom: 79px; both must go.
       R + '[data-fr-reelbox]{bottom:0 !important;height:auto !important;max-height:none !important}' +
-      R + '[id^="clipsoverlay"]{padding-bottom:' + (DOCK.uiPad + DOCK.barH) + 'px !important}' +
+      R + '[id^="clipsoverlay"]{padding-bottom:calc(' + DOCK.uiPad + 'px + var(--fr-bar,50px) + var(--fr-pad)) !important}' +
       // Behind the video is black, not Instagram's white page, so no gap can read as a white band.
       'html[data-fr-dock][data-fr-s="reels"],' + R + 'body{background:#000 !important}' +
       R + '[data-fr-pagebg]{background:transparent !important}' +
@@ -427,7 +433,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
           tabBar = bar;
           bar.setAttribute('data-fr-tabbar', '');
           rescan = true;
-          log('dock: tab bar', JSON.stringify(rectOf(bar)));
+          // The icon row's height on this device (bar height minus its bottom padding).
+          const icons = Math.round(bar.getBoundingClientRect().height - (parseFloat(getComputedStyle(bar).paddingBottom) || 0));
+          if (icons > 20 && icons < 120) root.style.setProperty('--fr-bar', icons + 'px');
+          log('dock: tab bar', JSON.stringify(rectOf(bar)), 'icons', icons);
         }
       }
       if (rescan) scanBar();
