@@ -1,4 +1,4 @@
-# One macOS job: unsigned device .ipa (for Sideloadly) + simulator build with screenshots.
+# One macOS job: unsigned device .ipa (for Impactor) + simulator build with screenshots.
 # Download artifacts from the run's "Artifacts" section.
 # macOS minutes are expensive (10x on private repos): keep this to ONE macOS job.
 name: build
