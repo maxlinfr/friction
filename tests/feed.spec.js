@@ -23,26 +23,32 @@ const overlayBox = (page) => page.evaluate(() => {
 });
 
 test.describe('feed: tap to play', () => {
-  test('a feed video stays visible and does not autoplay when Instagram calls play()', async ({ ig, page }) => {
+  test('a feed video stays visible and its autoplay is refused like a browser autoplay block', async ({ ig, page }) => {
     await ig.open('/');
     expect(await ig.videoSurfaceAttr()).toBe(false); // thumbnails are not hidden on the feed
     expect(await ig.opacity('v1')).toBe('1');
     const c = await ig.play('v1'); // Instagram's autoplay as the post scrolls into view
+    // NotAllowedError (not a pending promise): Instagram then treats it as paused and shows its
+    // own play button, so one tap plays it. A pending promise made the first tap a pause.
+    await expect.poll(() => call(page, c)).toBe('rejected:NotAllowedError');
+    // Instagram retrying at once (e.g. muted) is refused again; the log line is throttled.
+    const c2 = await ig.play('v1');
+    await expect.poll(() => call(page, c2)).toBe('rejected:NotAllowedError');
+    const lines = (await page.evaluate(() => window.__friction.logs())).filter((l) => l.includes('autoplay refused'));
+    expect(lines).toHaveLength(1);
     await ig.runFor(10_000);
-    expect(await call(page, c)).toBe('pending');
     expect(await ig.mediaPlays('v1')).toBe(0);
     expect(await ig.overlays()).toEqual([]);
     expect((await ig.video('v1')).paused).toBe(true);
-    // Scrolled out again: Instagram pauses; its pending play() is interrupted as natively.
-    await page.evaluate(() => document.getElementById('v1').pause());
-    await expect.poll(() => call(page, c)).toBe('rejected:AbortError');
   });
 
-  test('tap -> loading overlay -> plays after a feedTapHold hold; Instagram\'s pending play() resolves', async ({ ig, page }) => {
+  test('tap -> loading overlay -> plays after a feedTapHold hold; Instagram\'s play() from the tap resolves', async ({ ig, page }) => {
     await ig.open('/');
     const { feedTapHold, loadingTint } = await ig.T();
-    const c = await ig.play('v1');
+    const auto = await ig.play('v1');
+    await expect.poll(() => call(page, auto)).toBe('rejected:NotAllowedError');
     await tap(page, '#v1');
+    const c = await ig.play('v1'); // Instagram's own play button handler, from the same tap
     const shown = await ig.overlays();
     expect(shown).toEqual([{ background: `rgba(0, 0, 0, ${loadingTint})`, display: 'flex' }]);
     await ig.runFor(feedTapHold.floor - 50);
@@ -88,7 +94,7 @@ test.describe('feed: tap to play', () => {
     const c = await ig.play('v1');
     await page.mouse.click(1000, 650);
     await ig.runFor(6000);
-    expect(await call(page, c)).toBe('pending');
+    expect(await call(page, c)).toBe('rejected:NotAllowedError');
     expect(await ig.overlays()).toEqual([]);
   });
 
@@ -133,13 +139,13 @@ test.describe('feed: tap to play', () => {
   for (const [name, build] of Object.entries(COVERS)) {
     test(`a tap on ${name} over the video doesn't start a hold`, async ({ ig, page }) => {
       await ig.open('/');
-      const c = await ig.play('v1'); // Instagram's autoplay is waiting for a tap
+      const c = await ig.play('v1'); // Instagram's autoplay, refused until a tap
       await page.evaluate(build);
       await page.mouse.click(160, 250); // inside v1's box, on the cover
       expect(await page.evaluate(() => document.elementFromPoint(160, 250).tagName)).not.toBe('VIDEO'); // precondition
       await ig.runFor(6000);
       expect(await ig.overlays()).toEqual([]);
-      expect(await call(page, c)).toBe('pending');
+      expect(await call(page, c)).toBe('rejected:NotAllowedError');
       expect(await ig.mediaPlays('v1')).toBe(0);
       // Control: the uncovered top of the same video still works.
       await page.mouse.click(160, 60);
@@ -149,8 +155,8 @@ test.describe('feed: tap to play', () => {
 
   test('a feed tap hold doesn\'t play after navigating away from the feed', async ({ ig, page }) => {
     await ig.open('/');
-    const c = await ig.play('v1');
     await tap(page, '#v1');
+    const c = await ig.play('v1'); // Instagram's play() from the tap joins the hold
     expect(await ig.overlays()).toHaveLength(1);
     await page.evaluate(() => history.pushState(null, '', '/direct/inbox/'));
     await ig.runFor(6000);

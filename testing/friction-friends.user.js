@@ -91,7 +91,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // The last log lines are always kept (debug or not): the tuning panel shows them, and on the
   // phone that is the only console there is.
-  const RING = [], RING_MAX = 30;
+  const RING = [], RING_MAX = 100;
   const pad2 = (n) => String(n).padStart(2, '0');
   const log = (...a) => {
     try {
@@ -514,6 +514,60 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     return { videosOnPage: document.querySelectorAll('video').length, covering: rectOf(v) };
   };
 
+  // Layout probe (tuning panel "Layout" button, or __friction.layout()). Describes how Instagram's
+  // bars and the main video are built on this device: tags, roles, labels, boxes, positioning and
+  // colours of the elements at the top and bottom edge, the tab bar, the biggest video and their
+  // ancestors. The owner pastes it so restyling (e.g. the Reels dock) targets real structure, not
+  // guessed class names. Read-only; skips our own panel and overlays.
+  function layoutProbe() {
+    const ours = (e) => !!(e && e.closest && e.closest('[data-fr-tune]')) || (e && e.style && e.style.zIndex === '2147483646');
+    const describe = (e) => {
+      try {
+        const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+        const cls = typeof e.className === 'string' ? e.className : (e.className && e.className.baseVal) || '';
+        const d = { tag: e.tagName.toLowerCase(), rect: [r.left, r.top, r.width, r.height].map(Math.round), pos: cs.position };
+        for (const [k, v] of [['id', e.id], ['role', e.getAttribute('role')], ['aria', e.getAttribute('aria-label')],
+          ['href', e.getAttribute('href')], ['cls', cls.slice(0, 80)], ['bg', cs.backgroundColor], ['bgImg', cs.backgroundImage],
+          ['pad', cs.padding], ['z', cs.zIndex], ['bottom', cs.bottom], ['top', cs.top], ['filter', cs.backdropFilter || cs.webkitBackdropFilter]]) {
+          if (v && v !== 'none' && v !== 'auto' && v !== '0px' && v !== 'rgba(0, 0, 0, 0)') d[k] = v;
+        }
+        return d;
+      } catch (_) { return { error: true }; }
+    };
+    const chain = (e, n) => {
+      const a = [];
+      while (e && e !== document.documentElement && a.length < n) { a.push(describe(e)); e = e.parentElement; }
+      return a;
+    };
+    const at = (x, y) => (document.elementsFromPoint ? document.elementsFromPoint(x, y) : []).find((e) => !ours(e)) || null;
+    const out = {
+      path: location.pathname, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio,
+      viewport: (document.querySelector('meta[name="viewport"]') || {}).content || null,
+      surface: surface() || 'none',
+    };
+    try { out.atTop = chain(at(innerWidth / 2, 8), 8); } catch (_) {}
+    try { out.atBottom = chain(at(innerWidth / 2, innerHeight - 6), 8); } catch (_) {}
+    try {
+      const link = document.querySelector('a[href="/explore/"], a[href="/reels/"], a[href^="/direct/"]');
+      out.tabLink = link ? chain(link, 10) : null;
+    } catch (_) {}
+    try {
+      const vids = [...document.querySelectorAll('video')].map((v) => [v, v.getBoundingClientRect()])
+        .filter(([, r]) => r.width > 0 && r.bottom > 0 && r.top < innerHeight)
+        .sort((a, b) => b[1].width * b[1].height - a[1].width * a[1].height);
+      out.video = vids.length ? chain(vids[0][0], 10) : null;
+    } catch (_) {}
+    try {
+      out.fixed = [...document.querySelectorAll('body *')].filter((e) => {
+        if (ours(e)) return false;
+        const p = getComputedStyle(e).position;
+        return p === 'fixed' || p === 'sticky';
+      }).slice(0, 20).map(describe);
+    } catch (_) {}
+    return out;
+  }
+  window.__friction.layout = () => { try { return layoutProbe(); } catch (e) { return { error: e && e.message }; } };
+
   // ------------------------------------------------ 2. delayed video start
   // Each new video shows a black loading screen with a spinner first.
   // Keyed by src because Instagram reuses <video> elements as you scroll.
@@ -530,6 +584,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   const abortError = (why) => {
     const m = 'The play() request was interrupted by ' + why + '.';
     try { return new DOMException(m, 'AbortError'); } catch (_) { const e = new Error(m); e.name = 'AbortError'; return e; }
+  };
+  // What the browser itself throws when autoplay isn't allowed without a user gesture.
+  const notAllowed = () => {
+    const m = 'The request is not allowed by the user agent or the platform in the current context.';
+    try { return new DOMException(m, 'NotAllowedError'); } catch (_) { const e = new Error(m); e.name = 'NotAllowedError'; return e; }
   };
   let origPlay, origPause, holdSeq = 0;
 
@@ -664,13 +723,18 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
           if (h.waiting && tappedRecently(el)) timeHold(el, h, T.feedTapHold, 'feed tap');
           return h.promise;
         }
-        const nh = newHold(el, src);
         if (tap && !tappedRecently(el)) {
-          // Feed: no autoplay. The play() stays pending until the user taps the video.
-          nh.waiting = true;
-          log('hold #' + nh.id, 'feed autoplay blocked, waiting for a tap', tail(src));
-          return nh.promise;
+          // Feed: no autoplay. Refuse it the way the browser's own autoplay block does
+          // (NotAllowedError), so Instagram treats the video as paused and shows its own play
+          // button; one tap then loads (feedTapHold) and plays. A pending promise made Instagram
+          // think it was playing, so the first tap paused it and it took two taps to play.
+          if (now() - (el.__frBlockLog || 0) > 5000) {
+            el.__frBlockLog = now();
+            log('feed autoplay refused (NotAllowedError), waiting for a tap', tail(src));
+          }
+          return Promise.reject(notAllowed());
         }
+        const nh = newHold(el, src);
         timeHold(el, nh, tap ? T.feedTapHold : T.videoStart, tap ? 'feed tap' : 'video');
         return nh.promise;
       } catch (_) {
@@ -1246,10 +1310,13 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
         openTune();
         if (tunePanel) { const m = tunePanel.querySelector('[data-fr-tune="msg"]'); if (m) m.textContent = 'Reset to defaults'; }
       });
-      btn('Copy', 'copy', () => {
-        const text = JSON.stringify(effectiveConfig(), null, 1);
+      // Clipboard, or a selectable text box when WKWebView refuses the clipboard.
+      const copyOut = (text, what) => {
+        const done = 'Copied the ' + what;
         const fallback = () => {
           try {
+            const old = body.querySelector('[data-fr-tune="copy-text"]');
+            if (old) old.remove();
             const ta = mkc('textarea', '__frt-copy');
             ta.value = text;
             ta.readOnly = true;
@@ -1259,13 +1326,14 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
             ta.focus(); ta.select();
             let ok = false;
             try { ok = document.execCommand('copy'); } catch (_) {}
-            say(ok ? 'Copied the effective config' : 'Select the text above and copy it');
+            say(ok ? done : 'Select the text above and copy it');
           } catch (_) { say('Copy failed'); }
         };
-        try {
-          navigator.clipboard.writeText(text).then(() => say('Copied the effective config'), fallback);
-        } catch (_) { fallback(); }
-      });
+        try { navigator.clipboard.writeText(text).then(() => say(done), fallback); } catch (_) { fallback(); }
+      };
+      btn('Copy', 'copy', () => copyOut(JSON.stringify(effectiveConfig(), null, 1), 'effective config'));
+      btn('Log', 'copy-log', () => copyOut(RING.join('\n') || '(empty)', 'log'));
+      btn('Layout', 'copy-layout', () => copyOut(JSON.stringify(layoutProbe()), 'layout'));
 
       function refresh() {
         try {

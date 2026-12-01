@@ -159,6 +159,27 @@ test.describe('tuning panel', () => {
     expect(await page.locator('[data-fr-tune="msg"]').textContent()).toBe('Copied the effective config');
   });
 
+  test('Log and Layout copy the log lines and a layout description', async ({ ig, page }) => {
+    await ig.open('/reels/', { config: TUNING });
+    await ig.play('v1');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } },
+    }));
+    await openPanel(ig, page);
+    await page.click('[data-fr-tune="copy-log"]');
+    await expect.poll(() => page.evaluate(() => window.__copied || '')).toMatch(/hold #\d+ start/);
+    await page.evaluate(() => { window.__copied = null; });
+    await page.click('[data-fr-tune="copy-layout"]');
+    await expect.poll(() => page.evaluate(() => window.__copied || null)).not.toBe(null);
+    const L = JSON.parse(await page.evaluate(() => window.__copied));
+    expect(L.path).toBe('/reels/');
+    expect(L.surface).toBe('reels');
+    expect(Array.isArray(L.video) && L.video[0].tag).toBe('video');
+    expect(Array.isArray(L.atBottom)).toBe(true);
+    // Our own panel is never what it reports at the edges.
+    expect(JSON.stringify(L.atBottom)).not.toMatch(/__frt/);
+  });
+
   test('copy falls back to a selectable text box when the clipboard is unavailable', async ({ ig, page }) => {
     await ig.open('/reels/', { config: TUNING });
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
