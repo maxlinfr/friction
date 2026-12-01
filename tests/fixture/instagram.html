@@ -25,21 +25,35 @@
 <main>
   <video id="v1" src="/__fixture/media/1.wav" muted playsinline loop preload="auto"></video>
   <video id="v2" src="/__fixture/media/2.wav" muted playsinline loop preload="auto"></video>
+  <!-- Like a feed post: the <video> is larger than its overflow:hidden media box, which crops it.
+       The loading overlay must cover only the visible 200x150 box, not the whole element. -->
+  <div id="clip3" style="position:absolute;left:400px;top:20px;width:200px;height:150px;overflow:hidden">
+    <video id="v3" src="/__fixture/media/3.wav" muted playsinline loop preload="auto"
+      style="position:absolute;left:-100px;top:-75px;width:400px;height:300px"></video>
+    <!-- Instagram's own tap / mute layer over the video, inside the same media box. A tap
+         lands on this, not on the <video>, and must still count as a tap on the video. -->
+    <div id="tap3" style="position:absolute;inset:0"></div>
+  </div>
 </main>
 <script>
   // Test API. Requests go through window.fetch / XMLHttpRequest *after* the engine has
   // wrapped them, the way Instagram's own code would.
   window.fx = {
-    plays: {},
+    plays: {}, // id -> state of the latest play() call
+    calls: [], // every play() call, in order: { id, state }
     // Calls video.play() like Instagram does and records how the returned promise settles.
+    // Returns the call's index in fx.calls.
     play(id) {
       const v = document.getElementById(id);
-      const st = (this.plays[id] = { state: 'pending' });
+      const st = (this.plays[id] = { id, state: 'pending' });
+      this.calls.push(st);
       Promise.resolve(v.play()).then(
         () => { st.state = 'resolved'; },
         (e) => { st.state = 'rejected:' + (e && e.name); });
+      return this.calls.length - 1;
     },
     playState(id) { return this.plays[id] ? this.plays[id].state : 'none'; },
+    callState(i) { return this.calls[i] ? this.calls[i].state : 'none'; },
     // GraphQL-style POST carrying the friendly name in the header and the body, like Instagram.
     fetchNamed(name, url) {
       fetch(url || '/graphql/query', {

@@ -35,6 +35,20 @@ function seedExperimentId(want) {
   }
 }
 
+// Runs in the page before the engine: the app's WKScriptMessageHandler named "friction".
+// Messages are deep-copied, as WebKit's structured clone into Swift would.
+function stubMessageHandler() {
+  window.__posted = [];
+  const friction = { postMessage(m) { window.__posted.push(JSON.parse(JSON.stringify(m))); } };
+  Object.defineProperty(window, 'webkit', { configurable: true, value: { messageHandlers: { friction } } });
+}
+
+function seedTune(tune) {
+  if (sessionStorage.getItem('__seeded')) return;
+  sessionStorage.setItem('__seeded', '1');
+  localStorage.setItem('__fr_tune', JSON.stringify(tune));
+}
+
 export class FakeInstagram {
   constructor(page) {
     this.page = page;
@@ -47,8 +61,12 @@ export class FakeInstagram {
    * @param {object} [opts]
    * @param {object} [opts.config]   window.__FRICTION_CONFIG__ (engine defaults otherwise)
    * @param {'on'|'off'} [opts.experimentDay]  seed __fr_id so today is that kind of day
+   * @param {boolean} [opts.webkit]  stub window.webkit.messageHandlers.friction like the app's
+   *                                 WKWebView; every posted message is kept in window.__posted
+   * @param {object} [opts.tune]     seed localStorage __fr_tune (first load only, so a reload
+   *                                 keeps whatever the panel saved)
    */
-  async open(path, { config = {}, experimentDay } = {}) {
+  async open(path, { config = {}, experimentDay, webkit = false, tune } = {}) {
     const { page } = this;
     await page.route('**/*', (route) => {
       const req = route.request();
@@ -74,6 +92,8 @@ export class FakeInstagram {
     await page.addInitScript(() => { window.__rootAtInject = !!document.documentElement; });
     await page.addInitScript({ path: SHIM_PATH });
     if (experimentDay) await page.addInitScript(seedExperimentId, experimentDay);
+    if (webkit) await page.addInitScript(stubMessageHandler);
+    if (tune) await page.addInitScript(seedTune, tune);
     // Same order as the app: FrictionSettings.configScript(), then friction.js.
     await page.addInitScript({ content: `window.__FRICTION_CONFIG__ = ${JSON.stringify(config)};` });
     await page.addInitScript({ path: ENGINE_PATH });
@@ -91,6 +111,11 @@ export class FakeInstagram {
   status() { return this.page.evaluate(() => window.__friction.status()); }
   T() { return this.page.evaluate(() => JSON.parse(JSON.stringify(window.__friction.T))); }
   rootFilter() { return this.page.evaluate(() => document.documentElement.style.filter); }
+  /** Object messages posted to the app (string log lines left out). Needs open(..., { webkit: true }). */
+  posted(type) {
+    return this.page.evaluate((type) => (window.__posted || [])
+      .filter((m) => m && typeof m === 'object' && (!type || m.type === type)), type);
+  }
 
   /** Engine overlays currently in the DOM: [{ background, display }] */
   overlays() {

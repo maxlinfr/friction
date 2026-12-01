@@ -260,7 +260,7 @@ test.describe('never slowed', () => {
   const SURFACES = {
     '/reels/': [true, true],
     '/reel/C0ffee123/': [true, true],
-    '/': [true, true],
+    '/': [false, true], // feed: tap-to-play, videos stay visible and don't autoplay (feed.spec.js)
     '/explore/': [false, true],
     '/direct/inbox/': [false, false],
     '/direct/t/1234567890/': [false, false],

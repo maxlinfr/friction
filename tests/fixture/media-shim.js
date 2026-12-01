@@ -20,6 +20,11 @@
     plays: (id) => log.filter((e) => e.op === 'play' && e.id === id).length,
     pauses: (id) => log.filter((e) => e.op === 'pause' && e.id === id).length,
     rates: (id) => log.filter((e) => e.op === 'rate' && e.id === id).map(({ v, t }) => ({ v, t })),
+    // Fault injection for the next play() calls on an element, the ways real WebKit can let a
+    // start fail: 'reject:<name>' rejects with a DOMException of that name (e.g. AbortError when
+    // a source change interrupts playback); 'stuck' resolves but leaves the element paused.
+    faults: {},
+    failNext(id, how) { (this.faults[id] = this.faults[id] || []).push(how); },
   };
   Object.defineProperty(MP, 'paused', {
     configurable: true,
@@ -37,6 +42,9 @@
   }
   MP.play = function () {
     log.push({ op: 'play', id: idOf(this), t: Date.now() });
+    const fault = (window.__media.faults[idOf(this)] || []).shift();
+    if (fault && fault.startsWith('reject:')) return Promise.reject(new DOMException('injected', fault.slice(7)));
+    if (fault === 'stuck') return Promise.resolve();
     const was = this.paused;
     paused.set(this, false);
     // Native media events are async; a microtask keeps that without depending on timers

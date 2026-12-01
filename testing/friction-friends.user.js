@@ -20,9 +20,21 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
 // Every hook is wrapped so a failure here can never break Instagram itself.
 (() => {
   if (window.__friction) return;
-  const CFG = Object.assign({ intensity: 1.0, debug: false, experiment: false }, window.__FRICTION_CONFIG__ || {});
+  // From the app (FrictionSettings.configScript()) or a userscript header. tuning: show the
+  // on-device tuning panel; engine / app: version strings shown in it (may be absent).
+  const CFG = Object.assign({ intensity: 1.0, debug: false, experiment: false, tuning: false, engine: '', app: '' },
+    window.__FRICTION_CONFIG__ || {});
+  CFG.tuning = CFG.tuning === true;
   window.__friction = { cfg: CFG };
   const now = () => Date.now();
+
+  // Messages to the app (WKScriptMessageHandler "friction"). A no-op on desktop / userscripts.
+  const post = (msg) => {
+    try {
+      const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.friction;
+      if (h && typeof h.postMessage === 'function') h.postMessage(msg);
+    } catch (_) {}
+  };
 
   // ------------------------------------------------------ experiment mode
   // With experiment: true, each calendar day is randomly ON or OFF (50/50), fixed per
@@ -36,19 +48,63 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   const fnv = (str) => { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
   let deviceId = lsGet('__fr_id');
   if (!deviceId) { deviceId = Math.random().toString(36).slice(2, 8); lsSet('__fr_id', deviceId); }
-  const BASE = Number(CFG.intensity) || 0;
-  const condition = CFG.experiment
-    ? (fnv(deviceId + '|' + today()) % 2 ? 'on' : 'off')
-    : (BASE > 0 ? 'on' : 'off');
-  const M = condition === 'on' ? BASE : 0;
-  const ACTIVE = M > 0;
+  // ------------------------------------------------- tuning overrides
+  // Per-device tweaks saved by the tuning panel (localStorage __fr_tune):
+  //   { T: { videoStart: { base: 1500 } }, ALPHA, SIGMA, intensity, effects: { stall: false } }
+  // Applied only while CFG.tuning is on, so turning the panel off in Settings restores the
+  // defaults below. They never change the defaults in this file.
+  const TUNE_KEY = '__fr_tune';
+  const finite = (v) => typeof v === 'number' && isFinite(v);
+  const readTune = () => {
+    if (!CFG.tuning) return {};
+    try { const v = JSON.parse(lsGet(TUNE_KEY)); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+    catch (_) { return {}; }
+  };
+  let tune = readTune();
+  // Per-effect switches (tuning panel only; every effect is on unless switched off there).
+  const EFFECTS = {};
+  const EFFECT_NAMES = {
+    videoStart: 'Loading hold before videos (Reels)',
+    feedTap: 'Feed: no autoplay, tap -> hold -> play',
+    feedHold: '"Loading more" pause (requests)',
+    stall: 'Mid-video buffering',
+    lateAudio: 'Audio arrives late',
+    colour: 'Colour drain',
+    springBack: 'Sticky swipes (Reels)',
+  };
+  const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
+  applyEffects();
+  const tunedIntensity = () => (finite(tune.intensity) && tune.intensity >= 0 ? tune.intensity : (Number(CFG.intensity) || 0));
+
+  let BASE = 0, condition = 'off', M = 0, ACTIVE = false;
+  // Also used live by the tuning panel. The experiment day (ON/OFF) never changes with it.
+  function setIntensity(v) {
+    BASE = Number(v) || 0;
+    condition = CFG.experiment
+      ? (fnv(deviceId + '|' + today()) % 2 ? 'on' : 'off')
+      : (BASE > 0 ? 'on' : 'off');
+    M = condition === 'on' ? BASE : 0;
+    ACTIVE = M > 0;
+  }
+  setIntensity(tunedIntensity());
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // The last log lines are always kept (debug or not): the tuning panel shows them, and on the
+  // phone that is the only console there is.
+  const RING = [], RING_MAX = 30;
+  const pad2 = (n) => String(n).padStart(2, '0');
   const log = (...a) => {
-    if (!CFG.debug) return;
-    try { window.webkit.messageHandlers.friction.postMessage(a.map(String).join(' ')); }
-    catch (_) { console.log('%c[friction]', 'color:#c60', ...a); } // desktop browser testing
+    try {
+      const line = a.map(String).join(' ');
+      const d = new Date();
+      RING.push(pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) + ' ' + line);
+      if (RING.length > RING_MAX) RING.shift();
+      if (!CFG.debug) return;
+      try { window.webkit.messageHandlers.friction.postMessage(line); }
+      catch (_) { console.log('%c[friction]', 'color:#c60', ...a); } // desktop browser testing
+    } catch (_) {}
   };
+  window.__friction.logs = () => RING.slice();
 
   // ---------------------------------------------------------------- surfaces
   // Only these get friction. DMs, profiles, posting, settings stay fast.
@@ -90,21 +146,28 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
 
   // Testing hooks (console): __friction.setMinutes(30) jumps the session clock,
   // __friction.status() shows where you are on every ramp.
-  window.__friction.setMinutes = (m) => { s.t = m * 60; s.last = now(); applyVisuals(); return status(); };
+  window.__friction.setMinutes = (m) => {
+    s.t = m * 60; s.last = now();
+    try { applyVisuals(); sendScroll(false); } catch (_) {}
+    return status();
+  };
   window.__friction.status = () => status();
   function status() {
     const t = minutes();
     return {
       surface: surface(), minutes: +t.toFixed(1), intensity: M, condition, experiment: !!CFG.experiment,
-      avgVideoStartMs: Math.round(T.videoStart.base * M * (1 + ALPHA * t)),
-      avgFeedHoldMs: Math.round(T.feedHold.base * M * (1 + ALPHA * t)),
-      avgStallMs: Math.round(T.stall.base * M * (1 + ALPHA * t)),
+      avgVideoStartMs: Math.round(T.videoStart.base * M * (1 + P.ALPHA * t)),
+      avgFeedTapHoldMs: Math.round(T.feedTapHold.base * M * (1 + P.ALPHA * t)),
+      avgFeedHoldMs: Math.round(T.feedHold.base * M * (1 + P.ALPHA * t)),
+      avgStallMs: Math.round(T.stall.base * M * (1 + P.ALPHA * t)),
       secondsBetweenStalls: +(1 / (Math.min(T.stallRateMax, T.stallRate0 + T.stallRateK * t) * M)).toFixed(1),
       saturation: +(surface() ? Math.max(0.55, 1 - 0.012 * M * Math.max(0, t - 5)) : 1).toFixed(2),
       springBackChance: t > 3 ? +(Math.min(0.15, 0.02 + 0.004 * t) * M).toFixed(3) : 0,
+      scrollDecel: decelNow(),
     };
   }
 
+  let tick = 0;
   setInterval(() => {
     try {
       if (document.visibilityState !== 'visible') return;
@@ -114,6 +177,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       lsSet(STORE, JSON.stringify(s));
       applyVisuals();
       syncSurfaceAttr();
+      if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
+      ensureTuneButton();
     } catch (_) {}
   }, 1000);
 
@@ -132,8 +197,31 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     stallRateMax: 0.12, // ≈ one every ~8 s at worst
     loadingTint: 0.25,  // darkness of the layer over a loading video (0 = clear, 1 = black)
     bufferTint: 0.18,   // darkness over a buffering (frozen) video
+    feedTapHold: { base: 1200, floor: 600, cap: 5000 }, // feed: tap a video -> spinner, then it plays
+    heavyScroll: { enabled: false, normal: 0.998, heaviest: 0.985, perMin: 0.0004 }, // feed momentum (iOS decelerationRate)
   };
   window.__friction.T = T; // live-tweak from the console, e.g. __friction.T.videoStart.base = 1500
+
+  // Effective values: the defaults above, plus any tuning-panel overrides. Applied here, before
+  // anything reads T (every reader runs later: timers, hooks, events).
+  const DEFAULTS = JSON.parse(JSON.stringify({ T, ALPHA, SIGMA }));
+  const P = { ALPHA, SIGMA };
+  function mergeTunables(dst, def, over) {
+    for (const k in def) {
+      const d = def[k], o = over && typeof over === 'object' ? over[k] : undefined;
+      if (d && typeof d === 'object') { mergeTunables(dst[k], d, o); continue; }
+      if (typeof d === 'number') dst[k] = finite(o) ? o : d;
+      else if (typeof d === 'boolean') dst[k] = typeof o === 'boolean' ? o : d;
+    }
+  }
+  function applyTunables() {
+    try {
+      mergeTunables(T, DEFAULTS.T, tune.T);
+      P.ALPHA = finite(tune.ALPHA) ? tune.ALPHA : DEFAULTS.ALPHA;
+      P.SIGMA = finite(tune.SIGMA) ? tune.SIGMA : DEFAULTS.SIGMA;
+    } catch (_) {}
+  }
+  applyTunables();
 
   const gauss = () => {
     let u = 0, v = 0;
@@ -141,9 +229,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     while (!v) v = Math.random();
     return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
   };
-  const delay = ({ base, floor = 0, cap }, sigma = SIGMA) => {
+  const delay = ({ base, floor = 0, cap }, sigma = P.SIGMA) => {
     const eps = Math.exp(sigma * gauss() - (sigma * sigma) / 2);
-    const d = base * M * (1 + ALPHA * minutes()) * eps;
+    const d = base * M * (1 + P.ALPHA * minutes()) * eps;
     return Math.max(floor * M, Math.min(cap * M, d));
   };
 
@@ -172,7 +260,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     return '';
   };
   const isFeedRequest = (url, name) => {
-    if (!ACTIVE || !surface()) return false;
+    if (!ACTIVE || !EFFECTS.feedHold || !surface()) return false;
     if (name) return FEEDISH.test(name) && !/mutation/i.test(name);
     return API_FEED.test(String(url || ''));
   };
@@ -232,13 +320,52 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   }
   try { ensureCss(); } catch (_) { document.addEventListener('DOMContentLoaded', () => { try { ensureCss(); } catch (_) {} }); }
 
-  // Keep <html data-fr-v> in sync with whether we're on a video surface.
+  // Keep <html data-fr-v> in sync with whether we're on a video surface. On the feed with
+  // tap-to-play, videos stay visible (their thumbnail is the "tap me"), so no hiding there.
   function syncSurfaceAttr() {
     try {
       const s = surface();
-      document.documentElement.toggleAttribute('data-fr-v', ACTIVE && (s === 'reels' || s === 'feed'));
+      document.documentElement.toggleAttribute('data-fr-v',
+        ACTIVE && (s === 'reels' || (s === 'feed' && !EFFECTS.feedTap)));
+    } catch (_) {}
+    syncSurfaceMsg();
+  }
+
+  // ------------------------------------- messages to the app: surface + heavy scroll
+  // { type: 'surface', surface: 'reels' | 'feed' | 'explore' | 'none' } on every change (and once
+  // at startup); { type: 'scroll', decel } sets the native scroll view's decelerationRate.
+  // Heavy scroll: on the feed, momentum dies sooner as the session goes on, so the same flick
+  // covers less ground ("heavier"). The native scroll view does the physics; JS only picks the rate.
+  let lastSurfaceMsg, lastDecel = null;
+  function syncSurfaceMsg() {
+    try {
+      const name = surface() || 'none';
+      if (name === lastSurfaceMsg) return;
+      lastSurfaceMsg = name;
+      post({ type: 'surface', surface: name });
+      sendScroll(true);
     } catch (_) {}
   }
+  function decelNow() {
+    try {
+      const h = T.heavyScroll;
+      let d = h.normal;
+      if (h.enabled && ACTIVE && surface() === 'feed') d = Math.max(h.heaviest, h.normal - h.perMin * M * minutes());
+      // Never send nonsense to UIKit: >= 1 means momentum that never stops.
+      return Math.round(Math.min(0.9999, Math.max(0.8, d)) * 1e6) / 1e6;
+    } catch (_) { return 0.998; }
+  }
+  // force: send even if unchanged (surface change, page load, tuning saved).
+  function sendScroll(force) {
+    try {
+      const d = decelNow();
+      if (!force && lastDecel !== null && Math.abs(d - lastDecel) < 0.0005) return;
+      log('scroll decel', d);
+      lastDecel = d;
+      post({ type: 'scroll', decel: d });
+    } catch (_) {}
+  }
+  addEventListener('load', () => sendScroll(true));
   syncSurfaceAttr();
   // Some injectors run before <html> exists (document.documentElement === null), so the two
   // calls above did nothing. Redo them the moment <html> is inserted, before anything renders;
@@ -264,8 +391,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
 
   // A reused <video> that gets a new source must be hidden again until released.
   const resetOk = (e) => {
-    const el = e.target;
-    if (el instanceof HTMLMediaElement && released.get(el) !== srcOf(el)) el.removeAttribute('data-fr-ok');
+    try {
+      const el = e.target;
+      if (el instanceof HTMLMediaElement && released.get(el) !== srcOf(el)) el.removeAttribute('data-fr-ok');
+    } catch (_) {}
   };
   document.addEventListener('emptied', resetOk, true);
   document.addEventListener('loadstart', resetOk, true);
@@ -305,9 +434,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       o.appendChild(makeSpinner());
       host.appendChild(o);
       el.__frOverlay = o;
+      el.__frClips = clipsOf(el);
       overlays.add(el);
       position(el);
-      log('overlay', blackout ? 'loading' : 'buffer', JSON.stringify(rectOf(el)));
+      log('overlay', blackout ? 'loading' : 'buffer', 'media', JSON.stringify(mediaRect(el, el.__frClips)),
+        'element', JSON.stringify(rectOf(el)), 'clips', el.__frClips.length);
       if (overlays.size === 1) requestAnimationFrame(track);
     } catch (e) { log('overlay error', e && e.message); }
   }
@@ -315,14 +446,47 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     const r = el.getBoundingClientRect();
     return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
   }
+  // Ancestors that clip the video (overflow other than visible). Looked up once per overlay;
+  // their boxes are re-read every frame.
+  function clipsOf(el) {
+    const out = [];
+    try {
+      for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        const cs = getComputedStyle(p);
+        if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') out.push(p);
+      }
+    } catch (_) {}
+    return out;
+  }
+  // The part of the video's picture that is actually on screen: the element box, shrunk to
+  // the picture for object-fit: contain (letterboxing), then intersected with every clipping
+  // ancestor and the viewport. The overlay covers exactly this and nothing of the post around it.
+  function mediaRect(el, clips) {
+    const r = el.getBoundingClientRect();
+    let l = r.left, t = r.top, rt = r.right, b = r.bottom;
+    try {
+      const fit = getComputedStyle(el).objectFit;
+      const vw = el.videoWidth, vh = el.videoHeight;
+      if ((fit === 'contain' || fit === 'scale-down') && vw > 0 && vh > 0 && r.width > 0 && r.height > 0) {
+        const k = Math.min(r.width / vw, r.height / vh);
+        const w = vw * k, h = vh * k;
+        l = r.left + (r.width - w) / 2; t = r.top + (r.height - h) / 2; rt = l + w; b = t + h;
+      }
+    } catch (_) {}
+    for (const p of clips || []) {
+      const c = p.getBoundingClientRect();
+      l = Math.max(l, c.left); t = Math.max(t, c.top); rt = Math.min(rt, c.right); b = Math.min(b, c.bottom);
+    }
+    l = Math.max(l, 0); t = Math.max(t, 0); rt = Math.min(rt, innerWidth); b = Math.min(b, innerHeight);
+    return { x: Math.round(l), y: Math.round(t), w: Math.round(Math.max(0, rt - l)), h: Math.round(Math.max(0, b - t)) };
+  }
   function position(el) {
     const o = el.__frOverlay;
     if (!o) return;
-    const r = el.getBoundingClientRect();
-    const visible = r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight;
-    o.style.display = visible ? 'flex' : 'none';
-    o.style.left = r.left + 'px'; o.style.top = r.top + 'px';
-    o.style.width = r.width + 'px'; o.style.height = r.height + 'px';
+    const r = mediaRect(el, el.__frClips);
+    o.style.display = r.w > 0 && r.h > 0 ? 'flex' : 'none';
+    o.style.left = r.x + 'px'; o.style.top = r.y + 'px';
+    o.style.width = r.w + 'px'; o.style.height = r.h + 'px';
   }
   function track() {
     for (const el of overlays) {
@@ -354,9 +518,116 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   // Each new video shows a black loading screen with a spinner first.
   // Keyed by src because Instagram reuses <video> elements as you scroll.
   const released = new WeakMap(); // el -> src allowed to play
-  const srcOf = (el) => el.currentSrc || el.src || '';
+  // src first: el.src changes the moment Instagram swaps the source, while currentSrc keeps
+  // naming the previous reel until the browser's resource selection runs. Keyed on currentSrc,
+  // a reused element's new reel was taken for the old (released) one: it skipped its hold,
+  // then 'loadstart' hid it again while it played, invisible.
+  const srcOf = (el) => { try { return el.src || el.currentSrc || ''; } catch (_) { return ''; } };
   const videoSurface = () => { const s = surface(); return s === 'reels' || s === 'feed'; };
-  let origPlay, origPause;
+  const tapMode = () => ACTIVE && EFFECTS.feedTap && surface() === 'feed';
+  const tail = (src) => (src ? String(src).split('?')[0].slice(-32) : '(no src)');
+  const onScreen = (el) => { const r = mediaRect(el, clipsOf(el)); return r.w > 0 && r.h > 0; };
+  const abortError = (why) => {
+    const m = 'The play() request was interrupted by ' + why + '.';
+    try { return new DOMException(m, 'AbortError'); } catch (_) { const e = new Error(m); e.name = 'AbortError'; return e; }
+  };
+  let origPlay, origPause, holdSeq = 0;
+
+  // A hold is one play() request being delayed: { id, src, tok, timer, waiting, promise, ... }.
+  // Every play() for that element during the hold gets the same promise; pause() cancels it
+  // and, like native play(), rejects it with an AbortError. The old code kept handing a
+  // cancelled hold's promise to the *next* play(): that hold then ended without playing and
+  // resolved anyway, so Instagram believed the reel was playing and never asked again
+  // (the "stuck after the loading lag until I scroll away and back" bug).
+  function newHold(el, src) {
+    const h = { id: ++holdSeq, src, tok: (el.__frTok = (el.__frTok || 0) + 1), timer: 0, waiting: false, surface: surface() };
+    h.promise = new Promise((res, rej) => { h.resolve = res; h.reject = rej; });
+    h.promise.catch(() => {}); // a cancelled hold must never surface as an unhandled rejection
+    el.__frHold = h;
+    return h;
+  }
+  // Start the hold's clock. A play() for the same source as a hold that was cancelled
+  // (pause, then play again) resumes that hold's deadline instead of drawing a fresh delay;
+  // once the deadline has passed, the video has "finished loading" and plays at once.
+  function timeHold(el, h, spec, label) {
+    const last = el.__frLast;
+    const resumed = !!(last && last.src === h.src);
+    const d = resumed ? Math.max(0, last.until - now()) : delay(spec);
+    h.waiting = false;
+    el.__frLast = { src: h.src, until: now() + d };
+    log('hold #' + h.id, 'start', d | 0, 'ms', label + (resumed ? ' (resumed)' : ''), tail(h.src));
+    showOverlay(el, true);
+    h.timer = setTimeout(() => releaseHold(el, h), d);
+  }
+  function cancelHold(el, why) {
+    const h = el.__frHold;
+    if (!h) return;
+    el.__frHold = null;
+    clearTimeout(h.timer);
+    hideOverlay(el);
+    log('hold #' + h.id, 'cancelled:', why);
+    h.reject(abortError('a call to ' + why));
+  }
+  // The hold is over: show the video and make sure it actually ends up playing.
+  function releaseHold(el, h) {
+    try {
+      if (el.__frHold !== h) return;
+      el.__frHold = null;
+      if (!el.isConnected) {
+        hideOverlay(el);
+        log('hold #' + h.id, 'ended: element removed, not played');
+        h.reject(abortError('removal of the video'));
+        return;
+      }
+      // Instagram is a SPA: the element can outlive a navigation. A hold started on one surface
+      // never plays on another (e.g. a feed tap hold ending after a jump to DMs).
+      if (!stillThere(h)) {
+        hideOverlay(el);
+        log('hold #' + h.id, 'ended: left the', h.surface, 'surface (now', (surface() || 'none') + '), not played');
+        h.reject(abortError('leaving the page'));
+        return;
+      }
+      const src = srcOf(el);
+      released.set(el, src);
+      el.setAttribute('data-fr-ok', '');
+      hideOverlay(el);
+      const where = onScreen(el) ? 'on screen' : 'off screen';
+      const current = () => el.__frTok === h.tok && el.isConnected && stillThere(h);
+      Promise.resolve()
+        .then(() => origPlay.call(el))
+        .catch((e) => { // one retry: e.g. an AbortError because the source was still attaching
+          if (!current()) throw e;
+          log('hold #' + h.id, 'play() rejected', (e && e.name) + ', retrying');
+          return sleep(150).then(() => { if (!current()) throw e; return origPlay.call(el); });
+        })
+        .then(() => {
+          log('hold #' + h.id, 'released: playing,', where);
+          h.resolve();
+          lateAudio(el);
+          scheduleStall(el);
+          watchdog(el, h, src);
+        }, (e) => {
+          log('hold #' + h.id, 'released: play() failed', e && e.name);
+          h.reject(e);
+        });
+    } catch (e) {
+      log('hold #' + h.id, 'release error', e && e.message);
+      try { el.setAttribute('data-fr-ok', ''); hideOverlay(el); h.resolve(origPlay.call(el)); } catch (_) {}
+    }
+  }
+  // Video friction still applies, on the surface the hold started on.
+  const stillThere = (h) => ACTIVE && videoSurface() && surface() === h.surface;
+  // 1 s after a release, a video nobody paused must be playing. If it isn't (playback was
+  // reset under us, or play() resolved without starting), start it once more.
+  function watchdog(el, h, src) {
+    setTimeout(() => {
+      try {
+        if (el.__frTok !== h.tok || !el.isConnected || !el.paused || el.ended || srcOf(el) !== src || !stillThere(h)) return;
+        log('hold #' + h.id, 'still paused 1 s after release -> play()');
+        Promise.resolve(origPlay.call(el)).catch((e) => log('hold #' + h.id, 'watchdog play() rejected', e && e.name));
+      } catch (_) {}
+    }, 1000);
+  }
 
   try {
     const MP = HTMLMediaElement.prototype;
@@ -364,11 +635,14 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     origPause = MP.pause;
 
     MP.pause = function () {
-      this.__frTok = (this.__frTok || 0) + 1; // cancels any pending hold / stall
-      clearTimeout(this.__frStallT);
-      this.__frStallPaused = false; // never auto-resume a video the user paused
-      endStall(this);
-      hideOverlay(this);
+      try {
+        this.__frTok = (this.__frTok || 0) + 1; // cancels any pending hold / stall
+        clearTimeout(this.__frStallT);
+        this.__frStallPaused = false; // never auto-resume a video the user paused
+        endStall(this);
+        cancelHold(this, 'pause()');
+        hideOverlay(this);
+      } catch (_) {}
       return origPause.apply(this, arguments);
     };
 
@@ -376,26 +650,29 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       const el = this;
       try {
         if (!ACTIVE || !videoSurface()) { el.setAttribute('data-fr-ok', ''); return origPlay.apply(el, arguments); }
-        if (released.get(el) === srcOf(el)) {
+        const src = srcOf(el);
+        const tap = tapMode();
+        if (released.get(el) === src || (!tap && !EFFECTS.videoStart)) {
           el.setAttribute('data-fr-ok', '');
           const p = origPlay.apply(el, arguments);
           scheduleStall(el);
           return p;
         }
-        if (el.__frPending) return el.__frPending;
-        const tok = (el.__frTok = (el.__frTok || 0) + 1);
-        const d = delay(T.videoStart);
-        log('video start hold', d | 0);
-        showOverlay(el, true);
-        el.__frPending = sleep(d).then(() => {
-          el.__frPending = null;
-          if (el.__frTok !== tok || !el.isConnected) { hideOverlay(el); return; } // swiped away
-          released.set(el, srcOf(el));
-          el.setAttribute('data-fr-ok', '');
-          hideOverlay(el);
-          return Promise.resolve(origPlay.call(el)).then(() => { lateAudio(el); scheduleStall(el); });
-        });
-        return el.__frPending;
+        const h = el.__frHold;
+        if (h) {
+          if (h.src !== src) { log('hold #' + h.id, 'source changed during the hold', tail(src)); h.src = src; }
+          if (h.waiting && tappedRecently(el)) timeHold(el, h, T.feedTapHold, 'feed tap');
+          return h.promise;
+        }
+        const nh = newHold(el, src);
+        if (tap && !tappedRecently(el)) {
+          // Feed: no autoplay. The play() stays pending until the user taps the video.
+          nh.waiting = true;
+          log('hold #' + nh.id, 'feed autoplay blocked, waiting for a tap', tail(src));
+          return nh.promise;
+        }
+        timeHold(el, nh, tap ? T.feedTapHold : T.videoStart, tap ? 'feed tap' : 'video');
+        return nh.promise;
       } catch (_) {
         return origPlay.apply(el, arguments);
       }
@@ -406,12 +683,79 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       try {
         const el = e.target;
         if (!ACTIVE || !(el instanceof HTMLMediaElement) || !videoSurface()) return;
-        if (released.get(el) === srcOf(el) || el.__frPending) return;
+        if (released.get(el) === srcOf(el) || el.__frHold) return;
+        if (!tapMode() && !EFFECTS.videoStart) return;
         el.pause();
-        el.play();
+        const p = el.play();
+        if (p && p.catch) p.catch(() => {});
       } catch (_) {}
     }, true);
   } catch (_) {}
+
+  // ------------------------------------------- 2b. feed: tap to play
+  // On the feed, videos don't autoplay: they show their thumbnail until tapped. A tap (a click,
+  // or a pointerup that barely moved, so a scroll never counts) inside a video's on-screen box
+  // starts a feedTapHold loading screen, then the video plays. We only listen: Instagram's
+  // own tap handling (mute toggle etc.) runs as usual, and once a video plays, taps on it are
+  // none of our business.
+  const TAP_WINDOW_MS = 1500; // an Instagram play() this soon after a tap counts as the user's
+  const tappedRecently = (el) => now() - (el.__frTapAt || 0) < TAP_WINDOW_MS;
+  let downX = 0, downY = 0, downAt = 0;
+  function videoAt(x, y) {
+    for (const v of document.querySelectorAll('video')) {
+      const r = mediaRect(v, clipsOf(v));
+      if (r.w > 0 && r.h > 0 && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return v;
+    }
+    return null;
+  }
+  // Never a video tap: navigation / tab bars, headers, menus, dialogs, share sheets, our panels.
+  const NOT_MEDIA = 'nav,header,[role="navigation"],[role="tablist"],[role="tab"],[role="banner"],' +
+    '[role="dialog"],[role="alertdialog"],[role="menu"],[role="menuitem"],[aria-modal="true"],[data-fr-tune]';
+  // The video the user actually tapped, or null. Being inside the video's box isn't enough:
+  // a tab bar, sticky header or menu can lie over part of it. The topmost element at the point
+  // must be the video itself, or share a container with it that fits within the video's box
+  // (Instagram stacks its own tap/mute layers over the video inside the media box; a menu or
+  // bar only meets the video much higher up, in the post or the page).
+  function tappedVideo(x, y, target) {
+    const bad = (n) => !!(n && n.closest && n.closest(NOT_MEDIA));
+    if (bad(target) || (panel && target && panel.contains(target))) return null;
+    const el = videoAt(x, y);
+    if (!el) return null;
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || bad(hit)) return null;
+    if (hit === el) return el;
+    let lca = hit;
+    while (lca && !lca.contains(el)) lca = lca.parentElement;
+    if (!lca) return null;
+    const a = lca.getBoundingClientRect(), b = el.getBoundingClientRect(), tol = 8;
+    const inside = a.left >= b.left - tol && a.top >= b.top - tol && a.right <= b.right + tol && a.bottom <= b.bottom + tol;
+    return inside ? el : null;
+  }
+  function onTap(x, y, target) {
+    try {
+      if (!tapMode()) return;
+      const el = tappedVideo(x, y, target);
+      if (!el) return;
+      const t = now();
+      if (t - (el.__frTapAt || 0) < 400) return; // pointerup + click of the same tap
+      el.__frTapAt = t;
+      if (released.get(el) === srcOf(el)) return; // already playing: pass straight through
+      const h = el.__frHold;
+      if (h && !h.waiting) return; // already loading
+      if (h) { timeHold(el, h, T.feedTapHold, 'feed tap'); return; }
+      // Instagram hadn't asked to play it (or paused it): the tap is the request.
+      timeHold(el, newHold(el, srcOf(el)), T.feedTapHold, 'feed tap');
+    } catch (_) {}
+  }
+  document.addEventListener('pointerdown', (e) => {
+    try { downX = e.clientX; downY = e.clientY; downAt = now(); } catch (_) {}
+  }, true);
+  document.addEventListener('pointerup', (e) => {
+    try {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) < 10 && now() - downAt < 600) onTap(e.clientX, e.clientY, e.target);
+    } catch (_) {}
+  }, true);
+  document.addEventListener('click', (e) => { try { onTap(e.clientX, e.clientY, e.target); } catch (_) {} }, true);
 
   // ------------------------------------------- 6. mid-video buffering
   // Stalls arrive as a Poisson process over playback time; the rate rises with the
@@ -420,7 +764,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   function scheduleStall(el) {
     try {
       clearTimeout(el.__frStallT);
-      if (!videoSurface()) return;
+      if (!EFFECTS.stall || !videoSurface()) return;
       const lam = Math.min(T.stallRateMax, T.stallRate0 + T.stallRateK * minutes()) * M; // per second
       if (lam <= 0) return;
       const wait = Math.max(2500, (-Math.log(1 - Math.random()) / lam) * 1000);
@@ -462,7 +806,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   // ---------------------------------------------- 5. audio arrives late
   function lateAudio(el) {
     try {
-      if (el.muted || Math.random() > 0.35 * Math.min(1, M)) return;
+      if (!EFFECTS.lateAudio || el.muted || Math.random() > 0.35 * Math.min(1, M)) return;
       el.__frMuting = true;
       el.muted = true;
       setTimeout(() => {
@@ -472,9 +816,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     } catch (_) {}
   }
   document.addEventListener('volumechange', (e) => {
-    const el = e.target;
-    // A mute change we didn't just make came from the user — respect it.
-    if (el && el.__frMuting && !el.muted) el.__frMuting = false;
+    try {
+      const el = e.target;
+      // A mute change we didn't just make came from the user — respect it.
+      if (el && el.__frMuting && !el.muted) el.__frMuting = false;
+    } catch (_) {}
   }, true);
 
   // --------------------------------------------------- 4. colour drains out
@@ -485,7 +831,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     const root = document.documentElement;
     if (!root) return;
     const t = minutes();
-    const sat = surface() ? Math.max(0.55, 1 - 0.012 * M * Math.max(0, t - 5)) : 1;
+    const sat = surface() && EFFECTS.colour ? Math.max(0.55, 1 - 0.012 * M * Math.max(0, t - 5)) : 1;
     const f = sat < 0.995 ? `saturate(${sat.toFixed(3)})` : '';
     if (f === lastFilter) return;
     if (lastFilter === null) root.style.transition = 'filter 2s ease';
@@ -513,7 +859,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     const top = el.scrollTop;
     if (el !== scroller || springing) { scroller = el; lastTop = top; springing = false; return; }
     const t = minutes();
-    const p = Math.min(0.15, 0.02 + 0.004 * t) * M;
+    const p = EFFECTS.springBack ? Math.min(0.15, 0.02 + 0.004 * t) * M : 0;
     if (t > 3 && top > lastTop + h * 0.5 && Math.random() < p) {
       springing = true;
       log('spring back');
@@ -614,5 +960,340 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   else setTimeout(checkHash, 300);
   window.__friction.panel = openPanel;
 
-  log('friction loaded, intensity', M, 'condition', condition, 'session min', minutes().toFixed(1));
+  // --------------------------------------------------------- tuning panel
+  // The phone has no Web Inspector, so tuning happens in the page. Only with CFG.tuning: a
+  // small round button bottom-left (above Instagram's tab bar) opens a panel to edit every
+  // value in T plus ALPHA, SIGMA, the intensity and per-effect switches. Save applies them live
+  // and keeps them in localStorage __fr_tune; Reset drops them; Copy puts the effective config
+  // on the clipboard. It also shows versions, surface, session minutes and the last log lines.
+  const HINTS = { // key -> [hint, stepper step]
+    'T.videoStart.base': ['ms, loading hold before each video (Reels)', 100],
+    'T.videoStart.floor': ['ms, shortest loading hold', 50],
+    'T.videoStart.cap': ['ms, longest loading hold', 100],
+    'T.feedHold.base': ['ms, "loading more" pause', 100],
+    'T.feedHold.floor': ['ms, shortest "loading more" pause', 50],
+    'T.feedHold.cap': ['ms, longest "loading more" pause', 100],
+    'T.stall.base': ['ms, mid-video buffering', 100],
+    'T.stall.floor': ['ms, shortest buffering', 50],
+    'T.stall.cap': ['ms, longest buffering', 100],
+    'T.stallRate0': ['stalls per second of playback at t = 0', 0.005],
+    'T.stallRateK': ['+ stalls per second, per session minute', 0.001],
+    'T.stallRateMax': ['most stalls per second', 0.01],
+    'T.loadingTint': ['0-1, darkness over a loading video', 0.05],
+    'T.bufferTint': ['0-1, darkness over a buffering video', 0.05],
+    'T.feedTapHold.base': ['ms, feed: hold after tapping a video', 100],
+    'T.feedTapHold.floor': ['ms, shortest feed tap hold', 50],
+    'T.feedTapHold.cap': ['ms, longest feed tap hold', 100],
+    'T.heavyScroll.enabled': ['feed: scrolling gets heavier over the session'],
+    'T.heavyScroll.normal': ['scroll deceleration off the feed / at start (iOS normal 0.998)', 0.001],
+    'T.heavyScroll.heaviest': ['lowest deceleration = heaviest (iOS fast 0.99)', 0.001],
+    'T.heavyScroll.perMin': ['deceleration drop per session minute (x intensity)', 0.0001],
+    ALPHA: ['delays grow by this fraction per session minute', 0.01],
+    SIGMA: ['jitter: lognormal sigma of every delay', 0.05],
+  };
+  const decimals = (x) => { const m = String(x).match(/\.(\d+)$/); return m ? m[1].length : 0; };
+  const getPath = (o, path) => path.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
+  const setPath = (o, path, v) => {
+    const ks = path.split('.');
+    let a = o;
+    for (let i = 0; i < ks.length - 1; i++) a = a[ks[i]] = a[ks[i]] && typeof a[ks[i]] === 'object' ? a[ks[i]] : {};
+    a[ks[ks.length - 1]] = v;
+  };
+  // Field keys: 'T.videoStart.base' ... 'ALPHA', 'SIGMA' (DEFAULTS has the same shape).
+  function tunableKeys() {
+    const out = [];
+    const walk = (o, pre) => { for (const k in o) { if (o[k] && typeof o[k] === 'object') walk(o[k], pre + k + '.'); else out.push(pre + k); } };
+    walk(DEFAULTS.T, 'T.');
+    return out.concat(['ALPHA', 'SIGMA']);
+  }
+  const currentOf = (key) => (key === 'ALPHA' || key === 'SIGMA' ? P[key] : getPath({ T }, key));
+
+  function effectiveConfig() {
+    return {
+      engine: CFG.engine || null, app: CFG.app || null, tuning: CFG.tuning,
+      id: deviceId, day: today(), experiment: !!CFG.experiment, condition,
+      intensity: BASE, appIntensity: Number(CFG.intensity) || 0, M,
+      surface: surface(), minutes: +minutes().toFixed(2), scrollDecel: decelNow(),
+      ALPHA: P.ALPHA, SIGMA: P.SIGMA, T: JSON.parse(JSON.stringify(T)),
+      effects: Object.assign({}, EFFECTS), overrides: tune,
+    };
+  }
+  function applyAllTuning() {
+    applyTunables();
+    applyEffects();
+    setIntensity(tunedIntensity());
+    syncSurfaceAttr();
+    try { applyVisuals(); } catch (_) {}
+    sendScroll(true);
+  }
+  function saveTune(next) {
+    tune = next;
+    lsSet(TUNE_KEY, JSON.stringify(next));
+    applyAllTuning();
+    log('tuning saved', JSON.stringify(next));
+  }
+  function resetTune() {
+    tune = {};
+    try { localStorage.removeItem(TUNE_KEY); } catch (_) {}
+    applyAllTuning();
+    log('tuning reset to defaults');
+  }
+
+  const TUNE_CSS =
+    '.__frt-btn{position:fixed;left:4px;bottom:calc(58px + env(safe-area-inset-bottom,0px));width:44px;height:44px;' +
+      'margin:0;padding:0;border:0;background:transparent;z-index:2147483645;display:flex;align-items:center;' +
+      'justify-content:center;-webkit-tap-highlight-color:transparent;touch-action:manipulation;cursor:pointer}' +
+    '.__frt-btn span{display:block;width:30px;height:30px;border-radius:15px;background:rgba(120,120,128,.38);' +
+      'color:rgba(255,255,255,.92);font:600 15px/30px -apple-system,system-ui,sans-serif;text-align:center;' +
+      'box-shadow:0 1px 3px rgba(0,0,0,.25);pointer-events:none}' +
+    '.__frt-panel{position:fixed;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top,0px));' +
+      'bottom:calc(8px + env(safe-area-inset-bottom,0px));max-width:440px;margin:0 auto;z-index:2147483647;' +
+      'box-sizing:border-box;display:flex;flex-direction:column;background:#fff;color:#111;border-radius:14px;' +
+      'box-shadow:0 8px 30px rgba(0,0,0,.35);font:14px/1.3 -apple-system,system-ui,sans-serif;overflow:hidden;text-align:left}' +
+    '.__frt-panel *{box-sizing:border-box}' +
+    '.__frt-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 14px;' +
+      'border-bottom:1px solid rgba(127,127,127,.25);flex:none;font-weight:600;font-size:16px}' +
+    '.__frt-body{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:4px 12px 12px;flex:1}' +
+    '.__frt-h{font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em;opacity:.6;margin:14px 0 2px}' +
+    '.__frt-row{display:flex;align-items:center;gap:6px;min-height:48px;padding:2px 0;border-bottom:1px solid rgba(127,127,127,.15)}' +
+    '.__frt-lab{flex:1;min-width:0}' +
+    '.__frt-key{font-weight:600;font-size:13px;overflow-wrap:anywhere}' +
+    '.__frt-hint{font-size:11px;opacity:.65}' +
+    '.__frt-panel button{min-width:44px;min-height:44px;margin:0;border:0;border-radius:10px;background:rgba(127,127,127,.18);' +
+      'color:inherit;font:600 15px -apple-system,system-ui,sans-serif;padding:0 10px;touch-action:manipulation}' +
+    '.__frt-panel input[type=number]{width:84px;height:44px;margin:0;font:16px -apple-system,system-ui,sans-serif;padding:0 6px;' +
+      'border:1px solid rgba(127,127,127,.4);border-radius:8px;background:transparent;color:inherit;text-align:right}' +
+    '.__frt-panel input[type=checkbox]{width:24px;height:24px;margin:0 10px}' +
+    '.__frt-actions{display:flex;gap:8px;padding:8px 12px;border-top:1px solid rgba(127,127,127,.25);flex:none}' +
+    '.__frt-actions button{flex:1}' +
+    '.__frt-panel button.__frt-primary{background:#0a84ff;color:#fff}' +
+    '.__frt-pre{font:11px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;' +
+      'background:rgba(127,127,127,.12);border-radius:8px;padding:8px}' +
+    '.__frt-msg{font-size:12px;min-height:18px;padding:2px 12px 0;opacity:.8;flex:none}' +
+    '.__frt-copy{width:100%;height:120px;font:11px ui-monospace,Menlo,monospace;margin:6px 0}' +
+    '@media (prefers-color-scheme: dark){.__frt-panel{background:#1c1c1e;color:#f2f2f7}}';
+  let tuneCss = false, tuneBtn = null, tunePanel = null, tuneTimer = 0;
+  function ensureTuneCss() {
+    if (tuneCss) return;
+    const st = document.createElement('style');
+    st.textContent = TUNE_CSS;
+    (document.head || document.documentElement).appendChild(st);
+    tuneCss = true;
+  }
+  const mkc = (tag, cls, text) => { const n = mk(tag, null, text); if (cls) n.className = cls; return n; };
+
+  // Re-run every second (Instagram re-renders a lot; if it drops the button, it comes back).
+  function ensureTuneButton() {
+    try {
+      if (!CFG.tuning || !document.body) return;
+      if (tuneBtn && tuneBtn.isConnected) return;
+      ensureTuneCss();
+      tuneBtn = mkc('button', '__frt-btn');
+      tuneBtn.type = 'button';
+      tuneBtn.setAttribute('data-fr-tune', 'button');
+      tuneBtn.setAttribute('aria-label', 'Friction tuning');
+      tuneBtn.appendChild(mk('span', null, 'ƒ'));
+      tuneBtn.addEventListener('click', (e) => {
+        try { e.stopPropagation(); if (tunePanel) closeTune(); else openTune(); } catch (_) {}
+      });
+      document.body.appendChild(tuneBtn);
+    } catch (_) {}
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ensureTuneButton);
+  else ensureTuneButton();
+
+  function openTune() {
+    try {
+      if (!CFG.tuning || tunePanel || !document.body) return;
+      ensureTuneCss();
+      const p = mkc('div', '__frt-panel');
+      p.setAttribute('data-fr-tune', 'panel');
+      p.setAttribute('role', 'dialog');
+      p.setAttribute('aria-label', 'Friction tuning');
+      // Keep the panel's taps and keys away from Instagram's handlers.
+      for (const ev of ['click', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'keydown', 'keyup', 'keypress', 'input', 'change', 'wheel']) {
+        p.addEventListener(ev, (e) => { try { e.stopPropagation(); } catch (_) {} });
+      }
+      const head = mkc('div', '__frt-head', 'Friction tuning');
+      const close = mkc('button', null, '✕');
+      close.type = 'button';
+      close.setAttribute('aria-label', 'Close');
+      close.setAttribute('data-fr-tune', 'close');
+      close.onclick = () => closeTune();
+      head.appendChild(close);
+      const body = mkc('div', '__frt-body');
+      const msgEl = mkc('div', '__frt-msg');
+      msgEl.setAttribute('data-fr-tune', 'msg');
+      const say = (t) => { msgEl.textContent = t; };
+      const inputs = new Map(); // key -> <input>
+
+      const info = mkc('pre', '__frt-pre');
+      info.setAttribute('data-fr-tune', 'info');
+      body.appendChild(info);
+
+      const section = (t) => body.appendChild(mkc('div', '__frt-h', t));
+      const label = (key, hint) => {
+        const lab = mkc('div', '__frt-lab');
+        lab.appendChild(mkc('div', '__frt-key', key));
+        if (hint) lab.appendChild(mkc('div', '__frt-hint', hint));
+        return lab;
+      };
+      const numRow = (key, value, hint, step, placeholder, track = true) => {
+        const r = mkc('div', '__frt-row');
+        const inp = mk('input');
+        inp.type = 'number';
+        inp.step = String(step);
+        inp.min = '0';
+        inp.setAttribute('inputmode', 'decimal');
+        inp.setAttribute('data-fr-key', key);
+        inp.value = value == null ? '' : String(value);
+        if (placeholder != null) inp.placeholder = String(placeholder);
+        const dec = Math.max(decimals(step), decimals(value == null ? 0 : value));
+        const bump = (dir) => {
+          const cur = parseFloat(inp.value);
+          const base = finite(cur) ? cur : (parseFloat(inp.placeholder) || 0);
+          inp.value = String(+Math.max(0, base + dir * step).toFixed(dec));
+        };
+        const minus = mk('button', null, '−'), plus = mk('button', null, '+');
+        minus.type = plus.type = 'button';
+        minus.setAttribute('aria-label', key + ' minus');
+        plus.setAttribute('aria-label', key + ' plus');
+        minus.onclick = () => bump(-1);
+        plus.onclick = () => bump(1);
+        r.appendChild(label(key, hint)); r.appendChild(minus); r.appendChild(inp); r.appendChild(plus);
+        body.appendChild(r);
+        if (track) inputs.set(key, inp);
+        return inp;
+      };
+      const boolRow = (key, checked, hint) => {
+        const r = mkc('label', '__frt-row');
+        const cb = mk('input');
+        cb.type = 'checkbox';
+        cb.checked = !!checked;
+        cb.setAttribute('data-fr-key', key);
+        r.appendChild(label(key, hint)); r.appendChild(cb);
+        body.appendChild(r);
+        inputs.set(key, cb);
+      };
+
+      section('Session');
+      numRow('intensity', finite(tune.intensity) ? tune.intensity : null,
+        'override of the app setting; empty = use the app (' + (Number(CFG.intensity) || 0) + ')', 0.1, Number(CFG.intensity) || 0);
+      const mins = numRow('minutes', +minutes().toFixed(1), 'simulate session minutes (applies at once, not saved)', 1, null, false);
+      mins.setAttribute('data-fr-key', 'minutes');
+      const setRow = mkc('div', '__frt-row');
+      const setBtn = mkc('button', null, 'Set minutes');
+      setBtn.type = 'button';
+      setBtn.setAttribute('data-fr-tune', 'set-minutes');
+      setBtn.onclick = () => {
+        const v = parseFloat(mins.value);
+        if (!finite(v) || v < 0) { say('Minutes must be a number >= 0'); return; }
+        window.__friction.setMinutes(v);
+        say('Session set to ' + v + ' min');
+        refresh();
+      };
+      setRow.appendChild(setBtn);
+      body.appendChild(setRow);
+
+      section('Effects');
+      for (const k in EFFECT_NAMES) boolRow('effects.' + k, EFFECTS[k], EFFECT_NAMES[k]);
+
+      section('Values');
+      for (const key of tunableKeys()) {
+        const def = getPath(DEFAULTS, key), cur = currentOf(key), hint = HINTS[key] || [];
+        const dflt = 'default ' + def + (hint[0] ? ' · ' + hint[0] : '');
+        if (typeof def === 'boolean') boolRow(key, cur, dflt);
+        else numRow(key, cur, dflt, hint[1] || (def >= 100 ? 50 : def >= 1 ? 1 : 0.01), def);
+      }
+
+      section('Log (last ' + RING_MAX + ')');
+      const logEl = mkc('pre', '__frt-pre');
+      logEl.setAttribute('data-fr-tune', 'log');
+      body.appendChild(logEl);
+
+      const actions = mkc('div', '__frt-actions');
+      const btn = (text, name, fn, primary) => {
+        const b = mkc('button', primary ? '__frt-primary' : null, text);
+        b.type = 'button';
+        b.setAttribute('data-fr-tune', name);
+        b.onclick = () => { try { fn(); } catch (e) { say('Error: ' + (e && e.message)); } };
+        actions.appendChild(b);
+      };
+      btn('Save', 'save', () => {
+        const next = {}, bad = [];
+        for (const [key, inp] of inputs) {
+          if (key.startsWith('effects.')) { if (!inp.checked) setPath(next, key, false); continue; }
+          if (key === 'intensity') {
+            if (inp.value.trim() === '') continue;
+            const v = parseFloat(inp.value);
+            if (finite(v) && v >= 0) next.intensity = v; else bad.push(key);
+            continue;
+          }
+          const def = getPath(DEFAULTS, key);
+          if (typeof def === 'boolean') { if (inp.checked !== def) setPath(next, key, inp.checked); continue; }
+          const v = parseFloat(inp.value);
+          if (!finite(v) || v < 0) { bad.push(key); continue; }
+          if (v !== def) setPath(next, key, v);
+        }
+        if (bad.length) { say('Not saved, not a valid number: ' + bad.join(', ')); return; }
+        saveTune(next);
+        say('Saved and applied');
+        refresh();
+      }, true);
+      btn('Reset', 'reset', () => {
+        resetTune();
+        closeTune();
+        openTune();
+        if (tunePanel) { const m = tunePanel.querySelector('[data-fr-tune="msg"]'); if (m) m.textContent = 'Reset to defaults'; }
+      });
+      btn('Copy', 'copy', () => {
+        const text = JSON.stringify(effectiveConfig(), null, 1);
+        const fallback = () => {
+          try {
+            const ta = mkc('textarea', '__frt-copy');
+            ta.value = text;
+            ta.readOnly = true;
+            ta.setAttribute('data-fr-tune', 'copy-text');
+            body.insertBefore(ta, body.firstChild);
+            body.scrollTop = 0;
+            ta.focus(); ta.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (_) {}
+            say(ok ? 'Copied the effective config' : 'Select the text above and copy it');
+          } catch (_) { say('Copy failed'); }
+        };
+        try {
+          navigator.clipboard.writeText(text).then(() => say('Copied the effective config'), fallback);
+        } catch (_) { fallback(); }
+      });
+
+      function refresh() {
+        try {
+          const c = effectiveConfig();
+          const n = JSON.stringify(tune) === '{}' ? 'none' : JSON.stringify(tune).length + ' chars';
+          info.textContent =
+            'engine   ' + (c.engine || '-') + '\napp      ' + (c.app || '-') +
+            '\nsurface  ' + (c.surface || 'none') + '   minutes ' + c.minutes.toFixed(1) +
+            '\nintensity ' + c.intensity + ' (app ' + c.appIntensity + ')   M ' + c.M + '   ' + c.condition +
+            (c.experiment ? ' day (experiment)' : '') +
+            '\nscroll decel ' + c.scrollDecel + '   overrides ' + n;
+          logEl.textContent = RING.join('\n') || '(empty)';
+        } catch (_) {}
+      }
+      refresh();
+      tuneTimer = setInterval(refresh, 1000);
+
+      p.appendChild(head); p.appendChild(body); p.appendChild(msgEl); p.appendChild(actions);
+      document.body.appendChild(p);
+      tunePanel = p;
+    } catch (e) { log('tuning panel error', e && e.message); }
+  }
+  function closeTune() {
+    try { clearInterval(tuneTimer); if (tunePanel) tunePanel.remove(); } catch (_) {}
+    tunePanel = null;
+  }
+  window.__friction.tuning = { effective: effectiveConfig, open: openTune, close: closeTune };
+
+  log('friction loaded, intensity', M, 'condition', condition, 'session min', minutes().toFixed(1),
+    'engine', CFG.engine || '-', 'app', CFG.app || '-');
 })();
