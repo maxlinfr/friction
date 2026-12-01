@@ -32,14 +32,17 @@ enum FrictionSettings {
     struct Engine {
         let source: String?
         let label: String
+        /// Label without the fetch date: stable across identical re-fetches, used for change detection.
+        let stableLabel: String
     }
 
     /// Never touches the network: the cached live copy if live is on and one exists, else bundled.
     static func currentEngine() -> Engine {
         if liveEngineEnabled, let live = cachedLive() {
-            return Engine(source: live.source, label: "live:\(live.branch) \(live.fetched)")
+            return Engine(source: live.source, label: "live:\(live.branch) \(live.fetched)",
+                          stableLabel: "live:\(live.branch)")
         }
-        return Engine(source: bundledEngine, label: "bundled")
+        return Engine(source: bundledEngine, label: "bundled", stableLabel: "bundled")
     }
 
     static var bundledEngine: String? {
@@ -78,7 +81,12 @@ enum FrictionSettings {
         let raw = UserDefaults.standard.string(forKey: liveEngineBranchKey) ?? "live"
         let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-")
         let cleaned = String(raw.filter { allowed.contains($0) }.prefix(100))
-        return cleaned.isEmpty ? "live" : cleaned
+        // Stay inside the hardcoded repo on raw.githubusercontent.com: no path walking.
+        if cleaned.isEmpty || cleaned.contains("..") || cleaned.hasPrefix("/")
+            || cleaned.hasSuffix("/") || cleaned.contains("//") {
+            return "live"
+        }
+        return cleaned
     }
 
     private static var liveFileURL: URL? {
@@ -120,7 +128,9 @@ enum FrictionSettings {
                 accepted = text
             }
             DispatchQueue.main.async {
-                if let text = accepted, let file = liveFileURL,
+                if let text = accepted, cachedLive()?.source == text {
+                    completion(nil)   // unchanged: leave cache and timestamp alone
+                } else if let text = accepted, let file = liveFileURL,
                    (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil {
                     let d = UserDefaults.standard
                     d.set(branch, forKey: liveCachedBranchKey)

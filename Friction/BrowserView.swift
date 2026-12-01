@@ -77,7 +77,7 @@ struct BrowserView: UIViewRepresentable {
         /// Everything that, when changed in Settings, needs a reinstall + reload.
         private func signature() -> String {
             let engine = FrictionSettings.currentEngine()
-            return FrictionSettings.configScript(engineLabel: engine.label) + "|\(engine.source?.count ?? 0)"
+            return FrictionSettings.configScript(engineLabel: engine.stableLabel) + "|\(engine.source?.hashValue ?? 0)"   // source hash, not the dated label
         }
 
         @objc private func didBecomeActive() {
