@@ -18,10 +18,30 @@ Goal: invisible friction, not blocking. Human overview: README.md.
 
 The main session is the **lead**: owns the roadmap, commits, and talks to the owner.
 - `engine-dev`: friction.js, tests/, userscript generator. Local-only; never commits.
-- `ios-ci`: Swift, project.yml, workflows. Runs the `ci-loop` skill; the **only** agent that pushes.
-- `reviewer`: read-only check of the diff against these rules and DESIGN.md before a push.
+- `ios-ci`: Swift, project.yml, workflows. Runs the `ci-loop` skill; the only *subagent* that pushes.
+- `reviewer`: read-only check of the diff against these rules and DESIGN.md (full lane only).
 Design/feel decisions are made by the owner + lead, recorded in DESIGN.md.
 Hooks in `.claude/settings.json` enforce rules 1, 2, 4, 5 and the feel-defaults half of rule 7.
+
+## Iteration lanes: pick the lightest one that fits
+
+The owner's phone runs a dev build with **Live engine** on. It loads `friction.js` from the GitHub
+branch `live` each time the app opens, so engine-only changes never need a rebuild or re-sideload.
+
+- **Numbers only:** the owner changes them in the on-phone tuning panel. No code change. If they
+  send "Copy values" JSON to become new defaults, that's a T change: rule 7, owner approves.
+- **Quick lane (engine-only tweaks and bug fixes):**
+  1. The lead edits `friction.js` directly, with no subagent.
+  2. Add one regression test per bug, not a new suite.
+  3. Run `npx playwright test`, then `npm run build:userscripts`.
+  4. Commit on the working branch, and `git push origin HEAD:live`.
+  5. Tell the owner to fully close and reopen the app, and what to check.
+  There's no reviewer and no CI wait. CI runs on the branch anyway.
+- **Full lane (Swift / project.yml / workflows, new features, the redesign, anything risky):**
+  agents as above, the `reviewer` before merging, `ci-loop` for the macOS build, and a new `.ipa`
+  for the owner to re-sideload. Batch all shell changes into one build per round.
+- `live` is a dev branch. It never replaces main. Merge to main via a PR, after the owner confirms
+  on the phone.
 
 ## Layout
 
