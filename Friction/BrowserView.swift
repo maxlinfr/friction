@@ -7,7 +7,7 @@ struct BrowserView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> WebContainer {
+    func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()              // keeps you logged in
         config.allowsInlineMediaPlayback = true
@@ -21,7 +21,7 @@ struct BrowserView: UIViewRepresentable {
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.scrollView.contentInsetAdjustmentBehavior = .never   // page draws under the island
+        webView.scrollView.contentInsetAdjustmentBehavior = .never   // full-bleed; the page reads env(safe-area-inset-top) itself
 
         // No white flashes at launch, in light or dark mode.
         webView.isOpaque = false
@@ -37,73 +37,15 @@ struct BrowserView: UIViewRepresentable {
         if #available(iOS 16.4, *) { webView.isInspectable = true }
         #endif
 
-        let container = WebContainer(webView: webView)
-        context.coordinator.container = container
         context.coordinator.attach(webView)
         webView.load(URLRequest(url: Self.home))
-        return container
+        return webView
     }
 
-    func updateUIView(_ container: WebContainer, context: Context) {}
-
-    /// Hosts the web view and owns its top edge. Everywhere except Reels the web view starts
-    /// below the status bar / Dynamic Island (the strip above shows the system background);
-    /// on Reels it runs edge to edge. Only a constraint changes, so the WKWebView survives.
-    final class WebContainer: UIView {
-        let webView: WKWebView
-        private var topConstraint: NSLayoutConstraint?
-        private var fullBleed = false   // the app opens on the feed
-
-        init(webView: WKWebView) {
-            self.webView = webView
-            super.init(frame: .zero)
-            backgroundColor = .systemBackground
-            webView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(webView)
-            let t = webView.topAnchor.constraint(equalTo: topAnchor)
-            NSLayoutConstraint.activate([
-                t,
-                webView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                webView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                webView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-            topConstraint = t
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-        /// The real device inset (SwiftUI's ignoresSafeArea can zero the view's own value).
-        private var inset: CGFloat { window?.safeAreaInsets.top ?? safeAreaInsets.top }
-
-        func setFullBleed(_ value: Bool, animated: Bool) {
-            guard value != fullBleed else { return }
-            fullBleed = value
-            apply(animated: animated)
-        }
-
-        private func apply(animated: Bool) {
-            topConstraint?.constant = fullBleed ? 0 : inset
-            guard animated, window != nil else { return layoutIfNeeded() }
-            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
-                self.layoutIfNeeded()
-            }
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            apply(animated: false)
-        }
-
-        override func safeAreaInsetsDidChange() {
-            super.safeAreaInsetsDidChange()
-            apply(animated: false)
-        }
-    }
+    func updateUIView(_ webView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private weak var webView: WKWebView?
-        weak var container: WebContainer?
         private var injectedSignature = ""
         private var lastLiveCheck = Date.distantPast
 
@@ -212,9 +154,6 @@ struct BrowserView: UIViewRepresentable {
                 // Light status bar (white text) over black Reels; default elsewhere.
                 let surface = dict["surface"] as? String
                 ShellState.setStatusStyle(surface == "reels" ? .lightContent : .default)
-                DispatchQueue.main.async { [weak self] in
-                    self?.container?.setFullBleed(surface == "reels", animated: true)
-                }
             case "scroll":
                 // "Heavier scrolling": a lower deceleration rate means shorter momentum glides.
                 guard let decel = (dict["decel"] as? NSNumber)?.doubleValue, decel.isFinite else { return }
