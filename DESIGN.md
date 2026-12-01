@@ -55,7 +55,14 @@ principle 4's "grows with time on the surface".
   builds, so covering the same distance takes more swipes, while dragging still tracks the finger
   1:1. It's done through the native scroll view's deceleration rate. Off by default until the owner
   tunes it.
-- **Full screen.** The app draws edge to edge, under the Dynamic Island, like native Reels.
+- **Full screen on Reels only.** On Reels the video runs under the Dynamic Island, top to bottom.
+  Every other page starts below the status bar, so Instagram's header never covers the clock.
+- **Reels dock.** On Reels, Instagram's white tab bar becomes a dock: black at the bottom fading
+  to clear, blurring the video behind it, with white icons. The reel's caption and buttons sit
+  above it. The tab bar's icons sit a little lower everywhere. This is styling, not friction: it
+  applies on every day and intensity, and can be switched off in the tuning panel.
+- **Feed videos show Instagram's own play button.** Autoplay is refused the way a browser refuses
+  it, so one tap loads and plays.
 - **Developer tools, for dev builds only:** a "Live engine" switch, so the engine updates from GitHub
   without re-sideloading, and an on-phone tuning panel. Both must be removed for TestFlight and the
   App Store (guideline 2.5.2).
