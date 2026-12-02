@@ -88,6 +88,39 @@ test('a rebuilt tab bar (every tab tap) is styled before the next paint, not on 
   expect(pad).toEqual(['20px', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
 });
 
+test('tapping Reels turns the bar into the dock at once, before the reel has loaded (bug 2026-12-02)', async ({ ig, page }) => {
+  await ig.open('/');
+  await page.evaluate(buildBars);
+  await page.evaluate(() => document.getElementById('clipsoverlay123').remove()); // a feed: no reel UI
+  await ig.runFor(1500);
+  await page.evaluate(() => history.pushState(null, '', '/reels/')); // the reel is still loading
+  await expect.poll(() => css(page, '#tabbar', 'backgroundColor')).toBe('rgba(0, 0, 0, 0)');
+  expect(await css(page, '#tabbar svg', 'color')).toBe('rgb(255, 255, 255)');
+  // ...but the page itself keeps the feed's layout until the reel is drawn.
+  expect(await page.evaluate(() => document.documentElement.getAttribute('data-fr-s'))).toBe('feed');
+  expect(await css(page, '#pagewrap', 'backgroundColor')).toBe('rgb(255, 255, 255)');
+});
+
+test('a text box under the dock (a reel\'s comment box) makes the dock step aside (bug 2026-12-02)', async ({ ig, page }) => {
+  await ig.open('/reels/');
+  await page.evaluate(buildBars);
+  await ig.runFor(1500);
+  await page.evaluate(() => {
+    const sheet = document.createElement('div');
+    sheet.id = 'sheet';
+    sheet.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:500px;background:#fff;z-index:1';
+    const box = sheet.appendChild(document.createElement('textarea'));
+    box.style.cssText = 'position:absolute;left:0;right:0;bottom:20px;height:40px';
+    document.getElementById('reelbox').appendChild(sheet);
+  });
+  await ig.runFor(1100);
+  await expect.poll(() => css(page, '#tabbar', 'opacity')).toBe('0');
+  expect(await css(page, '#tabbar', 'pointerEvents')).toBe('none');
+  await page.evaluate(() => document.getElementById('sheet').remove());
+  await ig.runFor(1100);
+  await expect.poll(() => css(page, '#tabbar', 'opacity')).toBe('1');
+});
+
 test('an "open the app" popup is dismissed with its own Not now button; other dialogs are left alone', async ({ ig, page }) => {
   await ig.open('/');
   await page.evaluate(() => {
