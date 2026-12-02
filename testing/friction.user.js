@@ -396,7 +396,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   let dockCss = false, tabBar = null, reelBox = null, dockSurface = null;
   function ensureDockCss() {
     if (dockCss) return;
-    const R = 'html[data-fr-dock][data-fr-s="reels"] ';
+    const R = 'html[data-fr-dock][data-fr-s="reels"] '; // the page: once the reel is drawn
+    // The tab bar itself turns into the dock the moment Reels is tapped (data-fr-bar follows the URL),
+    // so its fade starts with the tap, not when the reel has loaded. It steps aside (data-fr-dockoff)
+    // while a text box sits under it, e.g. a reel's comment box.
+    const B = 'html[data-fr-dock][data-fr-bar="reels"] ';
     const st = document.createElement('style');
     st.setAttribute('data-fr-dock-css', '');
     const D = 'html[data-fr-dock] ';
@@ -415,17 +419,19 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         'pointer-events:none;opacity:0;' +
         'background:linear-gradient(to top,rgba(0,0,0,.92),rgba(0,0,0,.6) 55%,rgba(0,0,0,0));' +
         '-webkit-mask-image:linear-gradient(to top,#000 55%,transparent);mask-image:linear-gradient(to top,#000 55%,transparent)}' +
-      R + '[data-fr-tabbar]::before{opacity:1;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}' +
+      B + '[data-fr-tabbar]::before{opacity:1;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}' +
       // The scroller may carry a fixed height as well as bottom: 79px; both must go.
       R + '[data-fr-reelbox]{bottom:0 !important;height:auto !important;max-height:none !important}' +
       R + '[id^="clipsoverlay"]{padding-bottom:calc(' + DOCK.uiPad + 'px + var(--fr-bar,50px) + var(--fr-pad)) !important}' +
       // Behind the video is black, not Instagram's white page, so no gap can read as a white band.
       'html[data-fr-dock][data-fr-s="reels"],' + R + 'body{background:#000 !important}' +
       R + '[data-fr-pagebg]{background:transparent !important}' +
-      R + '[data-fr-tabbar],' + R + '[data-fr-tabbg]{background:transparent !important;border-color:transparent !important;box-shadow:none !important}' +
-      R + '[data-fr-tabbar] svg{color:#fff !important}' +
-      R + '[data-fr-tabbar] svg [fill]:not([fill="none"]){fill:#fff !important}' +
-      R + '[data-fr-tabbar] svg [stroke]:not([stroke="none"]){stroke:#fff !important}';
+      B + '[data-fr-tabbar],' + B + '[data-fr-tabbg]{background:transparent !important;border-color:transparent !important;box-shadow:none !important}' +
+      B + '[data-fr-tabbar] svg{color:#fff !important}' +
+      B + '[data-fr-tabbar] svg [fill]:not([fill="none"]){fill:#fff !important}' +
+      B + '[data-fr-tabbar] svg [stroke]:not([stroke="none"]){stroke:#fff !important}' +
+      D + '[data-fr-tabbar]{transition:opacity .2s ease}' +
+      'html[data-fr-dock][data-fr-dockoff] [data-fr-tabbar]{opacity:0 !important;pointer-events:none !important}';
     (document.head || document.documentElement).appendChild(st);
     dockCss = true;
   }
@@ -459,12 +465,14 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       if (!root) return;
       const s = layoutSurface();
       root.toggleAttribute('data-fr-dock', !!EFFECTS.dock);
-      if (root.getAttribute('data-fr-s') !== s) { // a page change: let the dock fade
+      const bar = surface() || 'none';
+      if (root.getAttribute('data-fr-s') !== s || root.getAttribute('data-fr-bar') !== bar) { // a page change: let the dock fade
         root.setAttribute('data-fr-dock-anim', '');
         clearTimeout(syncDock.animT);
         syncDock.animT = setTimeout(() => { try { root.removeAttribute('data-fr-dock-anim'); } catch (_) {} }, 400);
       }
       root.setAttribute('data-fr-s', s);
+      root.setAttribute('data-fr-bar', bar);
       if (!EFFECTS.dock || !document.body) return;
       ensureDockCss();
       watchDock();
@@ -486,6 +494,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         }
       }
       if (rescan) scanBar();
+      dockAside(s);
       if (s === 'reels' && (!reelBox || !reelBox.isConnected)) {
         reelBox = null;
         const v = biggestVideo();
@@ -502,6 +511,24 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         for (const ms of [150, 500, 1200]) setTimeout(() => { try { syncDock(true); } catch (_) {} }, ms);
       }
     } catch (_) {}
+  }
+  // On Reels the scroller runs under the dock, so a reel's comments sheet ends under it too and its
+  // "Add a comment" box is hidden. While any text box overlaps the dock, the dock gets out of the way.
+  function dockAside(s) {
+    const root = document.documentElement;
+    let under = false;
+    if (s === 'reels' && tabBar && tabBar.isConnected) {
+      const b = tabBar.getBoundingClientRect();
+      for (const e of document.querySelectorAll('textarea,input[type="text"],input:not([type]),[contenteditable="true"],[role="textbox"]')) {
+        if (tabBar.contains(e) || e.closest('[data-fr-tune]')) continue;
+        const r = e.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.bottom > b.top && r.top < b.bottom) { under = true; break; }
+      }
+    }
+    if (under !== root.hasAttribute('data-fr-dockoff')) {
+      root.toggleAttribute('data-fr-dockoff', under);
+      log('dock:', under ? 'hidden, a text box is under it' : 'back');
+    }
   }
   // Instagram rebuilds the tab bar on every tab tap. Re-tag it in the mutation callback (a
   // microtask, before the next paint) so it never shows a frame of its original height/colour.
@@ -605,7 +632,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
           const r = n.getBoundingClientRect();
           if (r.top > 1 || r.bottom <= 1 || r.height <= 0 || r.width < innerWidth * 0.9) continue; // portals are 0x0
           if (inContainer(n)) continue;
-          const full = r.bottom >= innerHeight - 2;
+          // Tall layers (a DM thread, Explore's search results) are padded inside, not moved: moving
+          // one down would push its bottom over the tab bar. Only short bars move.
+          const full = r.bottom >= innerHeight - 2 || r.height > 150;
           n.setAttribute('data-fr-top', full ? 'full' : 'top');
           gapTagged.add(n);
           added = true;
@@ -709,7 +738,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     try {
       const vv = window.visualViewport, root = document.documentElement;
       if (!vv || !root) return;
-      const kb = gapOn && vv.offsetTop > 1 && vv.height < innerHeight - 100;
+      // WebKit's innerHeight shrinks with the visible area, so compare with the layout viewport.
+      const full = document.documentElement.clientHeight || innerHeight;
+      const kb = gapOn && vv.height < full - 100;
       if (kb) {
         root.style.setProperty('--fr-vvtop', Math.round(vv.offsetTop) + 'px');
         root.style.setProperty('--fr-vvh', Math.round(vv.height) + 'px');
@@ -720,6 +751,22 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       }
     } catch (_) {}
   }
+  // For the Log: what the page sees when a text box is focused (keyboard opening) on a DM page.
+  document.addEventListener('focusin', (e) => {
+    try {
+      if (!location.pathname.startsWith('/direct/') || !(e.target instanceof Element) || e.target.closest('[data-fr-tune]')) return;
+      setTimeout(() => {
+        try {
+          const vv = window.visualViewport || {};
+          const c = document.querySelector('[data-fr-top="full"]');
+          log('kb probe: vv top', Math.round(vv.offsetTop), 'h', Math.round(vv.height), 'innerH', innerHeight,
+            'clientH', document.documentElement.clientHeight, 'scrollY', Math.round(scrollY), 'pinned', document.documentElement.hasAttribute('data-fr-kb'),
+            'chat', c ? JSON.stringify(rectOf(c)) : 'none');
+          syncKeyboard();
+        } catch (_) {}
+      }, 700);
+    } catch (_) {}
+  }, true);
   try {
     if (window.visualViewport) {
       visualViewport.addEventListener('resize', syncKeyboard);

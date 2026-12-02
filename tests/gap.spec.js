@@ -317,6 +317,24 @@ test('DM keyboard: the chat is pinned to the visible area, so its header stays o
   expect((await rect(page, 'composer')).bottom).toBe(812); // right above the keyboard
   await page.evaluate(() => window.__kb(0, 812)); // keyboard down
   expect(await rect(page, 'chat')).toEqual({ top: 0, bottom: 812, height: 812 });
+  // The visible area shrinks without panning: the chat fits above the keyboard.
+  await page.evaluate(() => window.__kb(0, 476));
+  expect(await rect(page, 'chat')).toEqual({ top: 0, bottom: 476, height: 476 });
+});
+
+test('Explore search results (a tall layer at the top) are padded inside, never pushed over the tab bar (bug 2026-12-02)', async ({ ig, page }) => {
+  await ig.open('/explore/search/');
+  await build(page, 'explore');
+  await page.evaluate(() => {
+    const list = fixedDiv('results', 'height:calc(100% - 84px);z-index:5;background:rgb(12,16,20)');
+    list.appendChild(document.createElement('div')).id = 'firstrow';
+    document.body.appendChild(list);
+  });
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  expect(await page.evaluate(() => document.getElementById('results').getAttribute('data-fr-top'))).toBe('full');
+  expect(await rect(page, 'results')).toEqual({ top: 0, bottom: 812 - 84, height: 812 - 84 }); // ends at the tab bar
+  expect((await rect(page, 'firstrow')).top).toBe(SAT); // first row below the status bar
 });
 
 test('stories are full screen like Reels: no gap, no strip', async ({ ig, page }) => {

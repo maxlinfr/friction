@@ -618,7 +618,9 @@
           const r = n.getBoundingClientRect();
           if (r.top > 1 || r.bottom <= 1 || r.height <= 0 || r.width < innerWidth * 0.9) continue; // portals are 0x0
           if (inContainer(n)) continue;
-          const full = r.bottom >= innerHeight - 2;
+          // Tall layers (a DM thread, Explore's search results) are padded inside, not moved: moving
+          // one down would push its bottom over the tab bar. Only short bars move.
+          const full = r.bottom >= innerHeight - 2 || r.height > 150;
           n.setAttribute('data-fr-top', full ? 'full' : 'top');
           gapTagged.add(n);
           added = true;
@@ -735,8 +737,6 @@
       }
     } catch (_) {}
   }
-  try {
-    if (window.visualViewport) {
   // For the Log: what the page sees when a text box is focused (keyboard opening) on a DM page.
   document.addEventListener('focusin', (e) => {
     try {
@@ -753,6 +753,8 @@
       }, 700);
     } catch (_) {}
   }, true);
+  try {
+    if (window.visualViewport) {
       visualViewport.addEventListener('resize', syncKeyboard);
       visualViewport.addEventListener('scroll', syncKeyboard);
     }
