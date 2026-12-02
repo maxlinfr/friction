@@ -8,7 +8,18 @@ const HEAVY = { tuning: true };
 const heavyOn = { T: { heavyScroll: { enabled: true } } };
 const decels = async (ig) => (await ig.posted('scroll')).map((m) => m.decel);
 const setMinutes = (page, m) => page.evaluate((m) => window.__friction.setMinutes(m), m);
-const nav = (page, path) => page.evaluate((p) => history.pushState(null, '', p), path);
+// Like Instagram: the URL changes, then the new page is drawn (a Reels page has its reel UI,
+// [id^="clipsoverlay"]; any other page doesn't).
+const nav = (page, path) => page.evaluate((p) => {
+  history.pushState(null, '', p);
+  for (const e of document.querySelectorAll('[id^="clipsoverlay"]')) e.remove();
+  if (p.startsWith('/reels/') || p.startsWith('/reel/')) {
+    const ov = document.createElement('div');
+    ov.id = 'clipsoverlay1';
+    ov.style.cssText = 'position:fixed;inset:0';
+    document.body.appendChild(ov);
+  }
+}, path);
 
 test.describe('messages to the app', () => {
   test('startup: surface first, then the scroll rate; heavy scroll is off by default', async ({ ig, page }) => {
@@ -23,9 +34,12 @@ test.describe('messages to the app', () => {
     await ig.open('/direct/inbox/', { webkit: true });
     for (const [path, name] of [['/', 'feed'], ['/explore/', 'explore'], ['/reels/', 'reels'], ['/someuser/', 'none'], ['/reel/C0ffee/', 'reels']]) {
       await nav(page, path);
-      expect((await ig.posted()).slice(-2), path).toEqual([{ type: 'surface', surface: name }, { type: 'scroll', decel: 0.998 }]);
+      await expect.poll(async () => (await ig.posted()).slice(-2), path).toEqual([{ type: 'surface', surface: name }, { type: 'scroll', decel: 0.998 }]);
     }
-    await page.evaluate(() => history.back()); // popstate -> /someuser/
+    await page.evaluate(() => { // popstate -> /someuser/, and Instagram takes the reel down
+      history.back();
+      addEventListener('popstate', () => document.getElementById('clipsoverlay1').remove(), { once: true });
+    });
     await expect.poll(async () => (await ig.posted('surface')).at(-1)).toEqual({ type: 'surface', surface: 'none' });
     const n = (await ig.posted('surface')).length;
     await ig.runFor(5000); // the 1 s ticks re-sync but don't repeat an unchanged surface

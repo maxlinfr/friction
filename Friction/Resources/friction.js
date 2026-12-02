@@ -335,6 +335,49 @@
   // minus `lift` (never below 0, so phones without a home indicator are unchanged), and the
   // bar's icon-row height is measured on the device (--fr-bar). Instagram already sets
   // viewport-fit=cover, so env() insets are real. --fr-sab can be overridden (tests).
+  // Layout follows the page Instagram has actually drawn, not the URL. Instagram changes the URL
+  // first and renders the new page a moment later (longer on slow wifi). Switching to full screen
+  // at the URL change would shift the still-visible feed up under the status bar for a frame
+  // before the reel replaces it. So the switch into Reels waits until the reel's UI is on screen,
+  // and the switch out waits until it is gone: both happen in the mutation callback for that
+  // render (a microtask, before it is painted), so the page and the layout change in one frame.
+  // LAYOUT_WAIT is a fallback in case the reel UI isn't recognised.
+  const LAYOUT_WAIT = 1500;
+  let layoutS = null, layoutT = 0, layoutTimer = 0;
+  function reelsDrawn() {
+    for (const e of document.querySelectorAll('[id^="clipsoverlay"]')) {
+      const r = e.getBoundingClientRect();
+      if (r.height >= innerHeight * 0.5 && r.bottom > 0 && r.top < innerHeight) return true;
+    }
+    return false;
+  }
+  function layoutSurface() {
+    const s = surface() || 'none';
+    if (layoutS === null || !document.body || s === layoutS) { layoutT = 0; return (layoutS = s); }
+    if (s === 'reels' || layoutS === 'reels') {
+      if (!layoutT) {
+        layoutT = now();
+        clearTimeout(layoutTimer);
+        layoutTimer = setTimeout(checkLayout, LAYOUT_WAIT + 10);
+      }
+      const ready = (s === 'reels') === reelsDrawn();
+      if (!ready) {
+        if (now() - layoutT < LAYOUT_WAIT) return layoutS;
+        log('layout: switched to', s, 'after', LAYOUT_WAIT, 'ms without seeing the page change');
+      }
+    }
+    layoutT = 0;
+    return (layoutS = s);
+  }
+  // While a switch is pending: called for every DOM change and once at the fallback time.
+  function checkLayout() {
+    try {
+      const before = layoutS;
+      layoutSurface();
+      if (layoutS !== before) syncSurfaceAttr();
+    } catch (_) {}
+  }
+
   const DOCK = { lift: 14, uiPad: 20 };
   let dockCss = false, tabBar = null, reelBox = null, dockSurface = null;
   function ensureDockCss() {
@@ -400,7 +443,7 @@
     try {
       const root = document.documentElement;
       if (!root) return;
-      const s = surface() || 'none';
+      const s = layoutSurface();
       root.toggleAttribute('data-fr-dock', !!EFFECTS.dock);
       if (root.getAttribute('data-fr-s') !== s) { // a page change: let the dock fade
         root.setAttribute('data-fr-dock-anim', '');
@@ -455,6 +498,7 @@
     if (dockObs || !document.body || typeof MutationObserver !== 'function') return;
     dockObs = new MutationObserver((ms) => {
       try {
+        if (layoutT) checkLayout(); // a Reels switch waiting for the page to render
         // Gap: new nodes may be a new page's header. Look at the top edge in the next animation
         // frame (before it is painted), at most once per frame.
         if (gapOn && !gapRaf && ms.some((m) => m.addedNodes.length > 0)) gapRaf = requestAnimationFrame(gapFrame);
@@ -588,7 +632,7 @@
     document.documentElement.toggleAttribute('data-fr-gap', on);
   }
   // Reels and stories are full screen, like the native app; everything else gets the gap.
-  const FULL_SCREEN = () => surface() === 'reels' || /^\/stories\//.test(location.pathname);
+  const FULL_SCREEN = () => layoutSurface() === 'reels' || /^\/stories\//.test(location.pathname);
   // The app also tells us the inset natively (__friction.setSafeTop / CFG.safeTop), used only if
   // env(safe-area-inset-top) doesn't reach CSS. Never overrides an inline --fr-sat (tests).
   let nativeTop = finite(Number(CFG.safeTop)) ? Number(CFG.safeTop) : 0;
@@ -681,7 +725,7 @@
   let lastSurfaceMsg, lastDecel = null;
   function syncSurfaceMsg() {
     try {
-      const name = surface() || 'none';
+      const name = layoutSurface(); // the status bar follows the page on screen
       if (name === lastSurfaceMsg) return;
       lastSurfaceMsg = name;
       post({ type: 'surface', surface: name });
