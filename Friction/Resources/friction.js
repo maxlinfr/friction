@@ -56,6 +56,7 @@
     colour: 'Colour drain',
     springBack: 'Sticky swipes (Reels)',
     dock: 'UI: Reels dock + lower tab bar',
+    gap: 'UI: gap below the status bar (non-Reels)',
     appNag: 'UI: dismiss "open the app" popups',
   };
   const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
@@ -316,6 +317,7 @@
         ACTIVE && (s === 'reels' || (s === 'feed' && !EFFECTS.feedTap)));
     } catch (_) {}
     syncDock();
+    syncGap();
     syncSurfaceMsg();
   }
 
@@ -447,11 +449,15 @@
   // Instagram rebuilds the tab bar on every tab tap. Re-tag it in the mutation callback (a
   // microtask, before the next paint) so it never shows a frame of its original height/colour.
   // Anything else waits at least 250 ms between checks, to stay cheap on a busy page.
+  // Shared with the status-bar gap below (started by whichever of the two is on).
   let dockObs = null, lastObs = 0;
   function watchDock() {
     if (dockObs || !document.body || typeof MutationObserver !== 'function') return;
     dockObs = new MutationObserver((ms) => {
       try {
+        // Gap: new nodes may be a new page's header. Look at the top edge in the next animation
+        // frame (before it is painted), at most once per frame.
+        if (gapOn && !gapRaf && ms.some((m) => m.addedNodes.length > 0)) gapRaf = requestAnimationFrame(gapFrame);
         const lost = !!tabBar && !tabBar.isConnected;
         // Only new nodes inside the bar need an immediate restyle (a badge toggling attributes
         // doesn't); cheapest checks first, stop at the first hit.
@@ -466,6 +472,172 @@
       } catch (_) {}
     });
     dockObs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // ------------------------------------- UI: gap below the status bar (non-Reels)
+  // Not friction: layout (owner design, DESIGN.md "Full screen on Reels only"). The app's web view
+  // runs full-bleed, so every page would start under the status bar / Dynamic Island. On every
+  // page except Reels we leave a gap of the phone's top inset: in-flow content moves down (body
+  // padding), top-anchored fixed elements (headers, the Explore search bar, the DM thread's
+  // full-height chat) move down, and a strip in the page's own colour fills the gap. Reels stays
+  // edge to edge. Applied on every day and intensity, like the dock.
+  // --fr-sat is the inset (overridable inline on <html>, like --fr-sab; tests set it). When it is
+  // 0 (the build with the native top inset, desktop, userscripts) nothing is tagged or styled.
+  // Fixed elements are found by structure: what sits on the top edge (elementsFromPoint at y=1)
+  // and its ancestors, fixed, nearly full width. Layout from the owner's phone (402x812): feed and
+  // profile header fixed [0,0,402,44]; Explore search bar fixed [0,0,402,68]; a DM thread is one
+  // fixed full-height container with the composer at its bottom (so it needs top AND bottom).
+  // The strip is our own element, not body::before: its height is the resolved inset, so reading
+  // it tells us whether there is an inset at all, and it can't collide with a ::before of Instagram's.
+  let gapCss = false, gapOn = false, gapPx = 0, gapBg = null, gapStrip = null, gapRaf = 0, gapWait = null;
+  const gapTagged = new Set();
+  function ensureGapCss() {
+    if (gapCss) return;
+    const G = 'html[data-fr-gap] ';
+    const st = document.createElement('style');
+    st.setAttribute('data-fr-gap-css', '');
+    st.textContent =
+      'html{--fr-sat:env(safe-area-inset-top,0px)}' +
+      // border-box: a body with a min-height of the viewport must not become scrollable by the inset.
+      G + 'body{padding-top:var(--fr-sat) !important;box-sizing:border-box !important}' +
+      // A top bar (header, search bar) moves down.
+      G + '[data-fr-top="top"]{top:var(--fr-sat) !important}' +
+      // A full-height layer (DM thread) is NOT moved or resized: Instagram sizes it itself (also for
+      // the keyboard). Its content starts below the inset via a transparent top border inside its
+      // own box (border-box), which also keeps Instagram's padding and its background under it.
+      G + '[data-fr-top="full"]{box-sizing:border-box !important;border-top:var(--fr-sat) solid transparent !important}' +
+      // z-index 11: above page content (Instagram's nav row is z 11, earlier in the DOM) and moved
+      // headers (z 1), below Instagram's modal portals (z 12), so a popup's dimming covers the
+      // status bar too. Hidden, not display:none, so its height (the resolved inset) can be read.
+      '[data-fr-strip]{position:fixed;left:0;right:0;top:0;height:var(--fr-sat);margin:0;padding:0;border:0;' +
+        'pointer-events:none;z-index:11;background:var(--fr-topbg,Canvas);visibility:hidden}' +
+      G + '[data-fr-strip]{visibility:visible}';
+    (document.head || document.documentElement).appendChild(st);
+    gapCss = true;
+  }
+  const clearBg = (c) => !c || c === 'transparent' || /^rgba\(.*,\s*0(\.0+)?\)$/.test(c);
+  // A fixed element inside a transformed / filtered / contained ancestor is positioned relative to
+  // that ancestor, not the screen: moving it as well would move it twice. (Not <html>: a filter
+  // there, the colour drain, doesn't change what fixed means.)
+  function inContainer(n) {
+    for (let p = n.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      if (cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' ||
+        /transform|filter|perspective/.test(cs.willChange || '') || /paint|layout|strict|content/.test(cs.contain || '')) return true;
+    }
+    return false;
+  }
+  // Tags fixed elements anchored at the top edge. Once moved they are no longer at y=1, so tags
+  // are never removed here; a tag only matters while html[data-fr-gap] is set.
+  function scanTop() {
+    if (!gapOn || !document.body || typeof document.elementsFromPoint !== 'function') return;
+    const seen = new Set();
+    let added = false;
+    for (const fx of [0.1, 0.5, 0.9]) {
+      for (const hit of document.elementsFromPoint(innerWidth * fx, 1)) {
+        for (let n = hit; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+          if (seen.has(n)) break;
+          seen.add(n);
+          if (n.hasAttribute('data-fr-top') || getComputedStyle(n).position !== 'fixed') continue;
+          if (n === tabBar || n.hasAttribute('data-fr-tabbar') || n.hasAttribute('data-fr-strip') ||
+            n.style.zIndex === '2147483646' || n.closest('[data-fr-tune]')) continue;
+          const r = n.getBoundingClientRect();
+          if (r.top > 1 || r.bottom <= 1 || r.height <= 0 || r.width < innerWidth * 0.9) continue; // portals are 0x0
+          if (inContainer(n)) continue;
+          const full = r.bottom >= innerHeight - 2;
+          n.setAttribute('data-fr-top', full ? 'full' : 'top');
+          gapTagged.add(n);
+          added = true;
+          log('gap: moved', full ? 'full-height' : 'top', n.tagName.toLowerCase(), JSON.stringify(rectOf(n)),
+            'own padding-top', getComputedStyle(n).paddingTop);
+        }
+      }
+    }
+    if (added) syncTopBg();
+  }
+  function gapFrame() {
+    gapRaf = 0;
+    try { scanTop(); } catch (_) {}
+  }
+  // The strip takes the page's colour (dark mode is rgb(12,16,20), not black): the top-most moved
+  // element that paints a background, else the page wrapper behind the tab bar, else body / html.
+  // Re-read on every sync, as the theme can change. Unset: the CSS falls back to Canvas.
+  function syncTopBg() {
+    let c = null;
+    const live = [];
+    for (const e of gapTagged) {
+      if (!e.isConnected) { gapTagged.delete(e); continue; }
+      const r = e.getBoundingClientRect();
+      if (r.height > 0 && r.top <= gapPx + 1 && r.bottom > gapPx) live.push([e, getComputedStyle(e)]);
+    }
+    live.sort((a, b) => (parseInt(b[1].zIndex, 10) || 0) - (parseInt(a[1].zIndex, 10) || 0));
+    for (const [, cs] of live) if (!clearBg(cs.backgroundColor)) { c = cs.backgroundColor; break; }
+    if (!c) {
+      for (const e of [document.querySelector('[data-fr-pagebg]'), document.body, document.documentElement]) {
+        const b = e && getComputedStyle(e).backgroundColor;
+        if (!clearBg(b)) { c = b; break; }
+      }
+    }
+    if (c === gapBg) return;
+    gapBg = c;
+    if (c) document.documentElement.style.setProperty('--fr-topbg', c);
+    else document.documentElement.style.removeProperty('--fr-topbg');
+  }
+  function setGap(on) {
+    gapOn = on;
+    document.documentElement.toggleAttribute('data-fr-gap', on);
+  }
+  // Reels and stories are full screen, like the native app; everything else gets the gap.
+  const FULL_SCREEN = () => surface() === 'reels' || /^\/stories\//.test(location.pathname);
+  // The app also tells us the inset natively (__friction.setSafeTop / CFG.safeTop), used only if
+  // env(safe-area-inset-top) doesn't reach CSS. Never overrides an inline --fr-sat (tests).
+  let nativeTop = finite(Number(CFG.safeTop)) ? Number(CFG.safeTop) : 0;
+  window.__friction.setSafeTop = (px) => { try { if (finite(Number(px)) && px >= 0) { nativeTop = Number(px); syncGap(); } } catch (_) {} };
+  // A tag goes when its element stops being fixed (React re-used it for something else).
+  function pruneGap() {
+    for (const e of gapTagged) {
+      if (!e.isConnected) { gapTagged.delete(e); continue; }
+      if (getComputedStyle(e).position !== 'fixed') {
+        e.removeAttribute('data-fr-top');
+        gapTagged.delete(e);
+        log('gap: untagged (no longer fixed)', e.tagName.toLowerCase());
+      }
+    }
+  }
+  function syncGap() {
+    try {
+      const root = document.documentElement;
+      if (!root) return;
+      if (!EFFECTS.gap || FULL_SCREEN()) { setGap(false); return; }
+      if (!document.body) { // document start: catch <body> the moment it is parsed, before it paints
+        if (!gapWait && typeof MutationObserver === 'function') {
+          gapWait = new MutationObserver(() => {
+            try { if (document.body) { gapWait.disconnect(); syncGap(); } } catch (_) {}
+          });
+          gapWait.observe(root, { childList: true });
+        }
+        return;
+      }
+      ensureGapCss();
+      if (!gapStrip || !gapStrip.isConnected) {
+        gapStrip = gapStrip || document.createElement('div');
+        gapStrip.setAttribute('data-fr-strip', '');
+        gapStrip.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(gapStrip);
+      }
+      gapPx = parseFloat(getComputedStyle(gapStrip).height) || 0;
+      if (gapPx <= 0 && nativeTop > 0 && !root.style.getPropertyValue('--fr-sat')) {
+        root.style.setProperty('--fr-sat', nativeTop + 'px'); // env() didn't reach CSS: use the app's value
+        log('gap: env(safe-area-inset-top) is 0, using the app\'s inset', nativeTop);
+        gapPx = parseFloat(getComputedStyle(gapStrip).height) || 0;
+      }
+      if (gapPx <= 0) { setGap(false); return; } // no top inset: nothing to do
+      watchDock(); // the shared observer: schedules scanTop() when a new page renders
+      setGap(true);
+      pruneGap();
+      scanTop(); // also right away on a page change (pushState / popstate call this)
+      syncTopBg();
+    } catch (_) {}
   }
 
   // ------------------------------------- UI: dismiss "open the app" popups
@@ -647,7 +819,7 @@
       const c = p.getBoundingClientRect();
       l = Math.max(l, c.left); t = Math.max(t, c.top); rt = Math.min(rt, c.right); b = Math.min(b, c.bottom);
     }
-    l = Math.max(l, 0); t = Math.max(t, 0); rt = Math.min(rt, innerWidth); b = Math.min(b, innerHeight);
+    l = Math.max(l, 0); t = Math.max(t, gapOn ? gapPx : 0); rt = Math.min(rt, innerWidth); b = Math.min(b, innerHeight);
     return { x: Math.round(l), y: Math.round(t), w: Math.round(Math.max(0, rt - l)), h: Math.round(Math.max(0, b - t)) };
   }
   function position(el) {
@@ -690,7 +862,7 @@
   // ancestors. The owner pastes it so restyling (e.g. the Reels dock) targets real structure, not
   // guessed class names. Read-only; skips our own panel and overlays.
   function layoutProbe() {
-    const ours = (e) => !!(e && e.closest && e.closest('[data-fr-tune]')) || (e && e.style && e.style.zIndex === '2147483646');
+    const ours = (e) => !!(e && e.closest && e.closest('[data-fr-tune],[data-fr-strip]')) || (e && e.style && e.style.zIndex === '2147483646');
     const describe = (e) => {
       try {
         const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
@@ -717,6 +889,10 @@
     };
     try { out.atTop = chain(at(innerWidth / 2, 8), 8); } catch (_) {}
     try { out.atBottom = chain(at(innerWidth / 2, innerHeight - 6), 8); } catch (_) {}
+    try { // the status-bar gap: inset, strip colour, and what was moved down
+      out.gap = { on: gapOn, px: gapPx, bg: gapBg, top: [...gapTagged].filter((e) => e.isConnected).slice(0, 8)
+        .map((e) => Object.assign(describe(e), { frTop: e.getAttribute('data-fr-top') })) };
+    } catch (_) {}
     try {
       const link = document.querySelector('a[href="/explore/"], a[href="/reels/"], a[href^="/direct/"]');
       out.tabLink = link ? chain(link, 10) : null;
