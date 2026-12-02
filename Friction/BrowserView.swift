@@ -17,7 +17,8 @@ struct BrowserView: UIViewRepresentable {
         content.add(context.coordinator, name: "friction")
         config.userContentController = content
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = InsetReportingWebView(frame: .zero, configuration: config)
+        webView.onInsetMayHaveChanged = { [weak coordinator = context.coordinator] in coordinator?.pushSafeTop() }
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -44,10 +45,39 @@ struct BrowserView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
+    /// Reports (via a callback) when the window or its safe area changes; no layout-pass polling.
+    final class InsetReportingWebView: WKWebView {
+        var onInsetMayHaveChanged: (() -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onInsetMayHaveChanged?()
+        }
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            onInsetMayHaveChanged?()
+        }
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private weak var webView: WKWebView?
         private var injectedSignature = ""
         private var lastLiveCheck = Date.distantPast
+        private var lastSafeTop: Double?
+
+        /// The window's top safe-area inset in points, or 0 if there is no window yet.
+        private var safeTop: Double { Double(webView?.window?.safeAreaInsets.top ?? 0) }
+
+        /// Tells the engine the inset (its fallback when env(safe-area-inset-top) is 0).
+        /// Called on window/inset changes (only when the value changed) and after each didFinish.
+        func pushSafeTop(force: Bool = false) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, let webView = self.webView else { return }
+                let top = self.safeTop
+                guard force || top != self.lastSafeTop else { return }
+                self.lastSafeTop = top
+                webView.evaluateJavaScript("window.__friction && window.__friction.setSafeTop && window.__friction.setSafeTop(\(top))") { _, _ in }
+            }
+        }
 
         func attach(_ webView: WKWebView) {
             self.webView = webView
@@ -63,7 +93,7 @@ struct BrowserView: UIViewRepresentable {
         private func installScripts() {
             guard let content = webView?.configuration.userContentController else { return }
             let engine = FrictionSettings.currentEngine()
-            let config = FrictionSettings.configScript(engineLabel: engine.label)
+            let config = FrictionSettings.configScript(engineLabel: engine.label, safeTop: safeTop)
             content.removeAllUserScripts()
             content.addUserScript(WKUserScript(source: config,
                                                injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -170,5 +200,6 @@ struct BrowserView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { resetScroll() }
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { resetScroll() }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { pushSafeTop(force: true) }
     }
 }
