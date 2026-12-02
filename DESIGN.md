@@ -74,6 +74,12 @@ principle 4's "grows with time on the surface".
   applies on every day and intensity, and can be switched off in the tuning panel.
 - **Feed videos show Instagram's own play button.** Autoplay is refused the way a browser refuses
   it, so one tap loads and plays.
+- **Double-tap a reel to like it** (decided 2026-12-02), like the native app and TikTok. A single
+  tap on the video waits about a quarter second (the double-tap window) before Instagram's own
+  action (mute), so a second tap can be told apart. A double tap pops a heart and presses the reel's
+  own Like button: it never unlikes, and never presses a comment's like. Taps on real controls are
+  never delayed. Reels only, for now; feed videos keep tap-to-play. Styling, not friction: every day
+  and intensity, and it can be switched off in the tuning panel.
 - **Developer tools, for dev builds only:** a "Live engine" switch, so the engine updates from GitHub
   without re-sideloading, and an on-phone tuning panel. Both must be removed for TestFlight and the
   App Store (guideline 2.5.2).
