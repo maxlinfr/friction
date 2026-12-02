@@ -55,8 +55,19 @@ principle 4's "grows with time on the surface".
   builds, so covering the same distance takes more swipes, while dragging still tracks the finger
   1:1. It's done through the native scroll view's deceleration rate. Off by default until the owner
   tunes it.
-- **Full screen on Reels only.** On Reels the video runs under the Dynamic Island, top to bottom.
-  Every other page starts below the status bar, so Instagram's header never covers the clock.
+- **Full screen on Reels and stories only.** There, the content runs under the Dynamic Island,
+  top to bottom. Every other page starts below the status bar, so Instagram's header never covers
+  the clock.
+  - *How:* the web view is always full screen and never resized; a native resize makes the page
+    slide and bounce.
+  - On non-Reels pages the engine leaves a gap the size of the top inset, filled with a strip in
+    Instagram's own page colour (dark mode is rgb 12,16,20, not black).
+  - It moves top bars down and pads full-height screens (DMs) inside their own box, so the
+    keyboard handling is untouched. The strip sits under Instagram's popups.
+  - Layout, not friction: it applies every day and at every intensity, and can be switched off
+    ("UI: gap") in the tuning panel.
+  - It needs the top inset to reach the page, via `env(safe-area-inset-top)` or, as a fallback,
+    the app reporting it natively.
 - **Reels dock.** On Reels, Instagram's white tab bar becomes a dock: black at the bottom fading
   to clear, blurring the video behind it, with white icons. The reel's caption and buttons sit
   above it. The tab bar's icons sit a little lower everywhere. This is styling, not friction: it
