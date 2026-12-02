@@ -722,7 +722,9 @@
     try {
       const vv = window.visualViewport, root = document.documentElement;
       if (!vv || !root) return;
-      const kb = gapOn && vv.offsetTop > 1 && vv.height < innerHeight - 100;
+      // WebKit's innerHeight shrinks with the visible area, so compare with the layout viewport.
+      const full = document.documentElement.clientHeight || innerHeight;
+      const kb = gapOn && vv.height < full - 100;
       if (kb) {
         root.style.setProperty('--fr-vvtop', Math.round(vv.offsetTop) + 'px');
         root.style.setProperty('--fr-vvh', Math.round(vv.height) + 'px');
@@ -735,6 +737,22 @@
   }
   try {
     if (window.visualViewport) {
+  // For the Log: what the page sees when a text box is focused (keyboard opening) on a DM page.
+  document.addEventListener('focusin', (e) => {
+    try {
+      if (!location.pathname.startsWith('/direct/') || !(e.target instanceof Element) || e.target.closest('[data-fr-tune]')) return;
+      setTimeout(() => {
+        try {
+          const vv = window.visualViewport || {};
+          const c = document.querySelector('[data-fr-top="full"]');
+          log('kb probe: vv top', Math.round(vv.offsetTop), 'h', Math.round(vv.height), 'innerH', innerHeight,
+            'clientH', document.documentElement.clientHeight, 'scrollY', Math.round(scrollY), 'pinned', document.documentElement.hasAttribute('data-fr-kb'),
+            'chat', c ? JSON.stringify(rectOf(c)) : 'none');
+          syncKeyboard();
+        } catch (_) {}
+      }, 700);
+    } catch (_) {}
+  }, true);
       visualViewport.addEventListener('resize', syncKeyboard);
       visualViewport.addEventListener('scroll', syncKeyboard);
     }
