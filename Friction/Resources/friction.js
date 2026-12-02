@@ -58,6 +58,7 @@
     dock: 'UI: Reels dock + lower tab bar',
     gap: 'UI: gap below the status bar (non-Reels)',
     appNag: 'UI: dismiss "open the app" popups',
+    doubleTap: 'UI: double-tap a reel to like it',
   };
   const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
   applyEffects();
@@ -989,7 +990,7 @@
   // ancestors. The owner pastes it so restyling (e.g. the Reels dock) targets real structure, not
   // guessed class names. Read-only; skips our own panel and overlays.
   function layoutProbe() {
-    const ours = (e) => !!(e && e.closest && e.closest('[data-fr-tune],[data-fr-strip]')) || (e && e.style && e.style.zIndex === '2147483646');
+    const ours = (e) => !!(e && e.closest && e.closest('[data-fr-tune],[data-fr-strip],[data-fr-heart]')) || (e && e.style && e.style.zIndex === '2147483646');
     const describe = (e) => {
       try {
         const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
@@ -1413,6 +1414,201 @@
     }
     lastTop = top;
   }
+
+  // ------------------------------------------- UI: double-tap a reel to like it
+  // Not friction: like the native app / TikTok (lead decision 2026-12-02). Instagram's web Reels
+  // only know single taps (mute toggle), so a double tap just toggled the sound twice. Applied on
+  // every day and intensity, like the dock; switch "doubleTap" in the tuning panel.
+  // A tap on the video (not on a real control) is held for TAP.window ms. No second tap: the
+  // original tap is replayed as a synthetic click on its target, so Instagram does its usual
+  // single-tap action, only TAP.window later. A second tap in time: both clicks are swallowed,
+  // a heart pops at the tap point and the reel's own Like button is pressed, never Unlike.
+  // Further taps right after (a triple tap) only pop more hearts.
+  // Structure (owner's phone): the reel's UI is [id^="clipsoverlay"], its Like button holds
+  // svg[aria-label="Like"] ("Unlike" once liked). English UI only. Only 'click' is held: if
+  // Instagram toggled mute on pointerup/touchend instead, the hold would not delay it (see Log).
+  const TAP = { window: 260 }; // ms between the two taps of a double tap (not a friction number)
+  const DT_CONTROL = 'a,button,input,textarea,select,label,[contenteditable]:not([contenteditable="false"]),' +
+    '[role="textbox"],[role="link"],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],' +
+    '[role="menuitem"],[role="slider"],[data-fr-tune],[data-fr-tabbar]';
+  const DT_LIKE = 'svg[aria-label="Like"],svg[aria-label="Unlike"]';
+  const dtReplays = new WeakSet(); // our own replayed clicks: let through
+  const dtLiked = new WeakMap(); // reel UI -> when we pressed its Like (Instagram may re-render late)
+  let dtPending = null, dtBurst = 0, dtLastHeart = 0, dtArmed = false, dtCss = false;
+  const inRect = (r, x, y) => r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  const visArea = (r) => Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) *
+    Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+  // A [role=button] that is a real control: labelled (aria-label, text, or a labelled icon) and not
+  // a layer over most of the video. Instagram may wrap the whole video in a role=button that
+  // toggles mute, possibly holding the mute icon: that one is the video.
+  function dtLabelled(n, area) {
+    const lab = String(n.getAttribute('aria-label') || '').trim() || String(n.textContent || '').trim() ||
+      n.querySelector('svg[aria-label]');
+    if (!lab) return false;
+    return !(area > 0 && visArea(n.getBoundingClientRect()) >= area * 0.6);
+  }
+  // The reel a tap at (x, y) on `target` landed on, or null when it isn't a tap on the video:
+  // { ui: its clipsoverlay (or null), root: the reel's own subtree, start, area }.
+  function dtReelAt(x, y, target) {
+    if (!(target instanceof Element)) return null;
+    let ui = null;
+    for (const e of document.querySelectorAll('[id^="clipsoverlay"]')) {
+      if (!inRect(e.getBoundingClientRect(), x, y)) continue;
+      ui = e;
+      if (e.contains(target)) break; // the one holding the target wins
+    }
+    const big = biggestVideo();
+    const onBig = !!big && inRect(big.getBoundingClientRect(), x, y);
+    if (!ui && !onBig) return null;
+    const start = ui || big;
+    // Up from the reel UI while the subtree holds no other reel (and never above the scroller).
+    let root = start;
+    for (let i = 0; i < 8 && !root.hasAttribute('data-fr-reelbox'); i++) {
+      const p = root.parentElement;
+      if (!p || p === document.body || p === document.documentElement) break;
+      if (p.querySelectorAll('[id^="clipsoverlay"]').length > 1 || p.querySelectorAll('video').length > 1) break;
+      root = p;
+    }
+    // Elsewhere in the page (a comments sheet portal, the tab bar, our panel): not the video.
+    if (!root.contains(target)) return null;
+    const v = root.querySelector('video') || (onBig ? big : null);
+    const area = visArea((v || start).getBoundingClientRect());
+    for (let n = target; n; n = n === root ? null : n.parentElement) {
+      if (n.matches(DT_CONTROL)) return null;
+      if (n.getAttribute('role') === 'button' && dtLabelled(n, area)) return null;
+    }
+    return { ui, root, start, area };
+  }
+  // The reel's Like button, searched from its UI outwards: { btn, liked } or null.
+  function dtLikeOf(reel) {
+    for (let n = reel.start; n; n = n === reel.root ? null : n.parentElement) {
+      // Comments' like buttons carry the same label. Only a level holding exactly ONE is the
+      // reel's own; more than one means comments are in reach: give up rather than like a comment.
+      const all = n.querySelectorAll(DT_LIKE);
+      if (all.length > 1) return null;
+      const svg = all[0];
+      if (!svg) continue;
+      const b = svg.closest('button,[role="button"]');
+      const btn = b && reel.root.contains(b) && visArea(b.getBoundingClientRect()) < reel.area * 0.6 ? b : svg.parentElement;
+      return { btn, liked: svg.getAttribute('aria-label') === 'Unlike' };
+    }
+    return null;
+  }
+  // For the Log: tag, role, label and id of the tap target and its ancestors.
+  function dtChain(e) {
+    const out = [];
+    for (let n = e, i = 0; n && n instanceof Element && i < 6; n = n.parentElement, i++) {
+      let d = n.tagName.toLowerCase();
+      if (n.id) d += '#' + n.id;
+      const role = n.getAttribute('role'), aria = n.getAttribute('aria-label');
+      if (role) d += '[role=' + role + ']';
+      if (aria) d += '[aria=' + JSON.stringify(aria.slice(0, 30)) + ']';
+      out.push(d);
+    }
+    return out.join(' < ');
+  }
+  // Our own heart, popping at the tap point. Never takes taps, never covers a video's hold.
+  function dtHeart(x, y) {
+    try {
+      const host = document.body || document.documentElement;
+      if (!host) return;
+      if (!dtCss) {
+        const st = document.createElement('style');
+        st.setAttribute('data-fr-heart-css', '');
+        st.textContent = '@keyframes __frheart{0%{transform:scale(0);opacity:0}15%{transform:scale(1.2);opacity:1}' +
+          '30%{transform:scale(.95)}45%{transform:scale(1)}75%{transform:scale(1);opacity:1}' +
+          '100%{transform:scale(1.1) translateY(-20px);opacity:0}}';
+        (document.head || document.documentElement).appendChild(st);
+        dtCss = true;
+      }
+      const h = document.createElement('div');
+      h.setAttribute('data-fr-heart', '');
+      h.setAttribute('aria-hidden', 'true');
+      h.style.cssText = 'position:fixed;left:' + Math.round(x) + 'px;top:' + Math.round(y) + 'px;width:96px;height:96px;' +
+        'margin:-48px 0 0 -48px;pointer-events:none;z-index:2147483645;' +
+        'filter:drop-shadow(0 2px 8px rgba(0,0,0,.35));animation:__frheart .6s ease-out forwards';
+      const svg = document.createElementNS(SVGNS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('width', '96');
+      svg.setAttribute('height', '96');
+      svg.style.display = 'block';
+      const p = document.createElementNS(SVGNS, 'path');
+      p.setAttribute('d', 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09' +
+        'C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z');
+      p.setAttribute('fill', '#fff');
+      svg.appendChild(p);
+      h.appendChild(svg);
+      host.appendChild(h);
+      dtLastHeart = now();
+      setTimeout(() => { try { h.remove(); } catch (_) {} }, 700);
+    } catch (_) {}
+  }
+  function dtLike(reel, x, y, target) {
+    dtHeart(x, y);
+    try {
+      const like = dtLikeOf(reel);
+      if (!like) { log('double tap: no like button found; tap target', dtChain(target)); return; }
+      const key = reel.ui || reel.root;
+      if (like.liked || now() - (dtLiked.get(key) || 0) < 3000) { log('double tap: already liked'); return; }
+      dtLiked.set(key, now());
+      if (typeof like.btn.click === 'function') like.btn.click();
+      else like.btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      log('double tap: liked');
+    } catch (e) { log('double tap: like error', e && e.message); }
+  }
+  // The held single tap, replayed on its own target. Dropped if the reel was swiped away.
+  function dtReplay(p) {
+    try {
+      if (dtPending !== p) return;
+      dtPending = null;
+      clearTimeout(p.timer);
+      const tg = p.target;
+      if (!tg.isConnected || surface() !== 'reels' || (p.ui && !inRect(p.ui.getBoundingClientRect(), p.x, p.y))) {
+        log('double tap: single tap dropped, the reel is gone');
+        return;
+      }
+      const ev = new MouseEvent('click', p.init);
+      dtReplays.add(ev);
+      tg.dispatchEvent(ev);
+      log('double tap: single tap replayed');
+    } catch (_) {}
+  }
+  const dtSwallow = (e) => { e.stopImmediatePropagation(); e.preventDefault(); };
+  // Capture phase on window: before React's root listener and before every other click handler.
+  addEventListener('click', (e) => {
+    try {
+      if (dtReplays.has(e) || !e.isTrusted || !EFFECTS.doubleTap || surface() !== 'reels') return;
+      const x = e.clientX, y = e.clientY, t = now();
+      const p = dtPending;
+      if (p && t - p.at > TAP.window) dtReplay(p); // its timer is late (busy page): it was a single tap
+      const reel = dtReelAt(x, y, e.target);
+      if (!reel) {
+        if (dtPending) dtReplay(dtPending); // keep the order: the held tap first, then this one
+        return;
+      }
+      dtSwallow(e);
+      if (dtPending || t < dtBurst) { // the second tap of a double tap, or more taps right after
+        if (dtPending) { clearTimeout(dtPending.timer); dtPending = null; }
+        dtBurst = t + TAP.window;
+        dtLike(reel, x, y, e.target);
+        return;
+      }
+      if (!dtArmed) { dtArmed = true; log('double tap: armed on click'); }
+      const init = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1,
+        clientX: x, clientY: y, screenX: e.screenX, screenY: e.screenY, button: e.button,
+        ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey };
+      const np = { target: e.target, x, y, at: t, ui: reel.ui, init, timer: 0 };
+      np.timer = setTimeout(() => dtReplay(np), TAP.window);
+      dtPending = np;
+    } catch (_) {}
+  }, true);
+  // The browser's own dblclick after our double tap: nobody else acts on it (no double like).
+  addEventListener('dblclick', (e) => {
+    try {
+      if (!e.isTrusted || !EFFECTS.doubleTap || surface() !== 'reels') return;
+      if (now() - dtLastHeart < 1000 && dtReelAt(e.clientX, e.clientY, e.target)) dtSwallow(e);
+    } catch (_) {}
+  }, true);
 
   // ------------------------------------------------------- reels counter
   // Counts distinct reels that actually started playing (on ON and OFF days alike).
