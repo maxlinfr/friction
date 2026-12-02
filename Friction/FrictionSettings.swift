@@ -51,7 +51,7 @@ enum FrictionSettings {
     }
 
     /// Runs before friction.js so the engine picks up the current settings.
-    static func configScript(engineLabel: String) -> String {
+    static func configScript(engineLabel: String, safeTop: Double = 0) -> String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
@@ -61,6 +61,7 @@ enum FrictionSettings {
             "tuning": tuning,
             "engine": engineLabel,
             "app": "\(version) (\(build))",
+            "safeTop": safeTop,   // window top inset in points; engine fallback if env() is 0
         ]
         // JSON is a valid JS object literal; this keeps strings safely escaped.
         guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.withoutEscapingSlashes]),
