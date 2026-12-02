@@ -155,19 +155,58 @@ test('Reels: nothing moves and there is no strip', async ({ ig, page }) => {
   expect(s === null || !s.visible).toBe(true);
 });
 
-test('leaving the feed for Reels removes the gap; coming back restores it', async ({ ig, page }) => {
+// Bug 2026-12-02: the feed jumped up under the status bar for a frame before the reel replaced it.
+// The layout now switches in the same task as Instagram draws the new page (before it's painted).
+const sameTask = (page, fn) => page.evaluate(async (src) => { // run fn, then read after its microtasks only
+  (0, eval)('(' + src + ')')();
+  await Promise.resolve(); await Promise.resolve();
+  return { gap: document.documentElement.hasAttribute('data-fr-gap'), s: document.documentElement.getAttribute('data-fr-s') };
+}, fn.toString());
+
+test('feed to Reels: the gap stays until the reel is drawn, then goes before that frame is painted', async ({ ig, page }) => {
   await ig.open('/');
   await build(page, 'feed');
   await setSat(page, SAT);
   await ig.runFor(1100);
   expect((await rect(page, 'hdr')).top).toBe(SAT);
   await page.evaluate(() => history.pushState(null, '', '/reels/'));
-  expect(await gapAttr(page)).toBe(false); // synchronously with the URL change
-  expect((await rect(page, 'hdr')).top).toBe(0);
-  expect((await strip(page)).visible).toBe(false);
-  await page.evaluate(() => history.pushState(null, '', '/'));
+  await ig.runFor(300); // Instagram still loading the reel (slow wifi): the feed keeps its layout
+  expect(await gapAttr(page)).toBe(true);
   expect((await rect(page, 'hdr')).top).toBe(SAT);
-  expect((await strip(page)).visible).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.getAttribute('data-fr-s'))).toBe('feed');
+  expect(await sameTask(page, () => {
+    const ov = document.createElement('div');
+    ov.id = 'clipsoverlay1';
+    ov.style.cssText = 'position:fixed;inset:0';
+    document.body.appendChild(ov);
+  })).toEqual({ gap: false, s: 'reels' });
+  expect((await strip(page)).visible).toBe(false);
+  // Back to the feed: full screen until the reel is gone, then the gap in the same task.
+  await page.evaluate(() => history.pushState(null, '', '/'));
+  expect(await gapAttr(page)).toBe(false);
+  expect(await sameTask(page, () => document.getElementById('clipsoverlay1').remove())).toEqual({ gap: true, s: 'feed' });
+  expect((await rect(page, 'hdr')).top).toBe(SAT);
+});
+
+test('feed to Reels when the reel UI is never recognised: switches after the fallback wait', async ({ ig, page }) => {
+  await ig.open('/');
+  await build(page, 'feed');
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  await page.evaluate(() => history.pushState(null, '', '/reels/'));
+  await ig.runFor(1000);
+  expect(await gapAttr(page)).toBe(true);
+  await ig.runFor(600);
+  expect(await gapAttr(page)).toBe(false);
+  expect((await page.evaluate(() => window.__friction.logs())).join(' ')).toMatch(/layout: switched to reels after 1500 ms/);
+});
+
+test('opening the app straight onto Reels is full screen at once (no wait)', async ({ ig, page }) => {
+  await ig.open('/reels/');
+  await build(page, 'reels');
+  await setSat(page, SAT);
+  await ig.runFor(100);
+  expect(await gapAttr(page)).toBe(false);
 });
 
 test('the bottom tab bar is never moved', async ({ ig, page }) => {
@@ -257,6 +296,27 @@ test('DM keyboard: when Instagram shrinks the chat (inline height), the composer
   await ig.runFor(100);
   expect((await rect(page, 'chat')).height).toBe(500); // our CSS never overrides Instagram's height
   expect((await rect(page, 'composer')).bottom).toBe(500); // still right above the keyboard
+});
+
+// Bug 2026-12-02: with the keyboard open, iOS pans the visible area down and the chat's header
+// went off the top. A fake visualViewport stands in for the keyboard (desktop WebKit has none).
+test('DM keyboard: the chat is pinned to the visible area, so its header stays on screen', async ({ ig, page }) => {
+  await page.addInitScript(() => {
+    const vv = new EventTarget();
+    Object.assign(vv, { offsetTop: 0, offsetLeft: 0, height: 812, width: 402, scale: 1, pageTop: 0, pageLeft: 0 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv });
+    window.__kb = (top, h) => { vv.offsetTop = top; vv.height = h; vv.dispatchEvent(new Event('resize')); };
+  });
+  await ig.open('/direct/t/12345/');
+  await build(page, 'dm');
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  await page.evaluate(() => window.__kb(336, 476)); // keyboard up: visible area is y 336..812
+  expect(await rect(page, 'chat')).toEqual({ top: 336, bottom: 812, height: 476 });
+  expect((await rect(page, 'msgs')).top).toBe(336 + SAT + 45); // header row below the status bar
+  expect((await rect(page, 'composer')).bottom).toBe(812); // right above the keyboard
+  await page.evaluate(() => window.__kb(0, 812)); // keyboard down
+  expect(await rect(page, 'chat')).toEqual({ top: 0, bottom: 812, height: 812 });
 });
 
 test('stories are full screen like Reels: no gap, no strip', async ({ ig, page }) => {

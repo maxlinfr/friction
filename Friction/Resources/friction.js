@@ -550,6 +550,9 @@
       // the keyboard). Its content starts below the inset via a transparent top border inside its
       // own box (border-box), which also keeps Instagram's padding and its background under it.
       G + '[data-fr-top="full"]{box-sizing:border-box !important;border-top:var(--fr-sat) solid transparent !important}' +
+      // Keyboard open (see syncKeyboard): the full-height layer is pinned to the visible area.
+      'html[data-fr-gap][data-fr-kb] [data-fr-top="full"]{top:var(--fr-vvtop) !important;bottom:auto !important;' +
+        'height:var(--fr-vvh) !important;min-height:0 !important;max-height:none !important}' +
       // z-index 11: above page content (Instagram's nav row is z 11, earlier in the DOM) and moved
       // headers (z 1), below Instagram's modal portals (z 12), so a popup's dimming covers the
       // status bar too. Hidden, not display:none, so its height (the resolved inset) can be read.
@@ -683,6 +686,32 @@
       syncTopBg();
     } catch (_) {}
   }
+
+  // DM keyboard: iOS makes room for the keyboard by panning the visible area down the page, which
+  // carries a fixed full-height chat (header at its top, composer at its bottom) partly off the
+  // top of the screen: the header disappears. While the visual viewport is panned, the full-height
+  // layer is pinned to it (its top and height), so header and composer are both on screen.
+  function syncKeyboard() {
+    try {
+      const vv = window.visualViewport, root = document.documentElement;
+      if (!vv || !root) return;
+      const kb = gapOn && vv.offsetTop > 1 && vv.height < innerHeight - 100;
+      if (kb) {
+        root.style.setProperty('--fr-vvtop', Math.round(vv.offsetTop) + 'px');
+        root.style.setProperty('--fr-vvh', Math.round(vv.height) + 'px');
+      }
+      if (kb !== root.hasAttribute('data-fr-kb')) {
+        root.toggleAttribute('data-fr-kb', kb);
+        log('gap: keyboard', kb ? 'open: chat pinned to top ' + Math.round(vv.offsetTop) + ', height ' + Math.round(vv.height) : 'closed');
+      }
+    } catch (_) {}
+  }
+  try {
+    if (window.visualViewport) {
+      visualViewport.addEventListener('resize', syncKeyboard);
+      visualViewport.addEventListener('scroll', syncKeyboard);
+    }
+  } catch (_) {}
 
   // ------------------------------------- UI: dismiss "open the app" popups
   // Instagram's web app keeps asking to switch to the native app. In a dialog/sheet whose text is
