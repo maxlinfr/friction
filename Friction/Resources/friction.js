@@ -249,7 +249,7 @@
   };
   const isFeedRequest = (url, name) => {
     if (!ACTIVE || !EFFECTS.feedHold || !surface()) return false;
-    if (name) return FEEDISH.test(name) && !/mutation/i.test(name);
+    if (name) return FEEDISH.test(name) && !/mutation|comment/i.test(name);
     return API_FEED.test(String(url || ''));
   };
 

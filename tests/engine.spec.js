@@ -186,6 +186,14 @@ test.describe('feed pagination hold', () => {
   });
 });
 
+test('loading reel comments is never held, though the query name says Clips (bug 2026-12-02)', async ({ ig }) => {
+  await ig.open('/reels/');
+  await ig.fetchNamed('PolarisClipsCommentsQuery');
+  await ig.xhrNamed('usePolarisClipsCommentsPaginationQuery');
+  await ig.expectArrives('PolarisClipsCommentsQuery');
+  await ig.expectArrives('usePolarisClipsCommentsPaginationQuery');
+});
+
 test.describe('OFF = no friction', () => {
   async function expectNoFriction(ig) {
     expect(await ig.videoSurfaceAttr()).toBe(false);
