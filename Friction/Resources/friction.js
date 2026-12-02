@@ -401,6 +401,11 @@
       A + '[data-fr-tabbar],' + A + '[data-fr-tabbg]{transition:background-color .25s ease,border-color .25s ease}' +
       A + '[data-fr-tabbar] svg,' + A + '[data-fr-tabbar] svg *{transition:color .25s ease,fill .25s ease,stroke .25s ease}' +
       A + '[data-fr-tabbar]::before{transition:opacity .25s ease}' +
+      // Entering Reels, the page behind the dock (Instagram's white page wrapper, the body) turns
+      // black when the reel is drawn: fade it like the dock instead of snapping. Only on the way in;
+      // leaving, the feed's background must be there at once.
+      'html[data-fr-dock][data-fr-dock-anim][data-fr-s="reels"],html[data-fr-dock][data-fr-dock-anim][data-fr-s="reels"] body,' +
+        'html[data-fr-dock][data-fr-dock-anim][data-fr-s="reels"] [data-fr-pagebg]{transition:background-color .25s ease}' +
       D + '[data-fr-tabbar]::before{content:"";position:absolute;left:0;right:0;bottom:0;top:-24px;z-index:-1;' +
         'pointer-events:none;opacity:0;' +
         'background:linear-gradient(to top,rgba(0,0,0,.92),rgba(0,0,0,.6) 55%,rgba(0,0,0,0));' +
@@ -484,7 +489,9 @@
       if (s === 'reels' && (!reelBox || !reelBox.isConnected)) {
         reelBox = null;
         const v = biggestVideo();
-        const box = v && fixedAncestor(v);
+        // The reel UI can be drawn before its <video>: then its own fixed ancestor is the scroller.
+        const ui = document.querySelector('[id^="clipsoverlay"]');
+        const box = (v && fixedAncestor(v)) || (ui && fixedAncestor(ui));
         if (box && box !== tabBar) {
           reelBox = box;
           box.setAttribute('data-fr-reelbox', '');

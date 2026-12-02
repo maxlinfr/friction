@@ -99,6 +99,20 @@ test('tapping Reels turns the bar into the dock at once, before the reel has loa
   // ...but the page itself keeps the feed's layout until the reel is drawn.
   expect(await page.evaluate(() => document.documentElement.getAttribute('data-fr-s'))).toBe('feed');
   expect(await css(page, '#pagewrap', 'backgroundColor')).toBe('rgb(255, 255, 255)');
+  // When the reel is drawn, the page behind the dock fades to black, never snaps (bug 2026-12-02);
+  // leaving Reels it switches back at once.
+  await page.evaluate(() => {
+    const ov = document.createElement('div');
+    ov.id = 'clipsoverlay9';
+    ov.style.cssText = 'position:absolute;inset:0';
+    document.getElementById('reelbox').appendChild(ov);
+  });
+  await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-fr-s'))).toBe('reels');
+  expect(await css(page, '#pagewrap', 'transitionProperty')).toBe('background-color');
+  await expect.poll(() => css(page, '#pagewrap', 'backgroundColor')).toBe('rgba(0, 0, 0, 0)');
+  await page.evaluate(() => { history.pushState(null, '', '/'); document.getElementById('clipsoverlay9').remove(); });
+  await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-fr-s'))).toBe('feed');
+  expect(await css(page, '#pagewrap', 'backgroundColor')).toBe('rgb(255, 255, 255)');
 });
 
 test('a text box under the dock (a reel\'s comment box) makes the dock step aside (bug 2026-12-02)', async ({ ig, page }) => {
