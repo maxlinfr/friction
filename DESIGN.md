@@ -77,12 +77,18 @@ principle 4's "grows with time on the surface".
   applies on every day and intensity, and can be switched off in the tuning panel.
 - **Feed videos show Instagram's own play button.** Autoplay is refused the way a browser refuses
   it, so one tap loads and plays.
-- **Double-tap a reel to like it** (decided 2026-12-02), like the native app and TikTok. A single
-  tap on the video waits about a quarter second (the double-tap window) before Instagram's own
-  action (mute), so a second tap can be told apart. A double tap pops a heart and presses the reel's
-  own Like button: it never unlikes, and never presses a comment's like. Taps on real controls are
-  never delayed. Reels only, for now; feed videos keep tap-to-play. Styling, not friction: every day
-  and intensity, and it can be switched off in the tuning panel.
+- **Reels taps work like the app** (decided 2026-12-02, revised 2026-12-09). Taps on a reel's video
+  are the engine's, not Instagram's (Instagram muted on touch, so a double tap also toggled sound).
+  - One tap pauses: a play symbol in the middle, and a see-through sound button above it that
+    toggles sound through Instagram's own mute (so it carries to the next reels). Tap again to play.
+  - A double tap pops a heart and presses the reel's own Like: never unlike, never a comment's like.
+    It never pauses or touches the sound. The single tap waits about a quarter second for it.
+  - Taps on real controls (like, comment, share, profile, caption, follow, the tab bar) are never
+    touched. Swiping between reels is untouched.
+  - The pause is the user's own, so our overlay is a paused state on purpose (principle 2 is about
+    friction). It ends when the reel changes or scrolls away.
+  - Reels only, for now; feed videos keep tap-to-play. Styling, not friction: every day and
+    intensity, and it can be switched off in the tuning panel.
 - **Developer tools, for dev builds only:** a "Live engine" switch, so the engine updates from GitHub
   without re-sideloading, and an on-phone tuning panel. Both must be removed for TestFlight and the
   App Store (guideline 2.5.2).
