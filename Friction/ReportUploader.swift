@@ -69,8 +69,14 @@ enum ReportUploader {
     static func validRepo(_ r: String) -> Bool {
         let parts = r.split(separator: "/", omittingEmptySubsequences: false)
         let ok = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
-        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy { ok.contains($0) } }
+        return parts.count == 2 && parts.allSatisfy {
+            !$0.isEmpty && $0 != "." && $0 != ".." && !$0.lowercased().hasSuffix(".git")
+                && $0.allSatisfy { ok.contains($0) }
+        }
     }
+
+    /// The public project repo: reports (DMs, usernames) must never go there.
+    static func isPublicRepo(_ r: String) -> Bool { r.lowercased() == "maxlinfr/friction" }
 
     // MARK: Device and report text
 
@@ -127,7 +133,7 @@ enum ReportUploader {
     }
 
     /// Markdown body. `screenshotID` is non-nil when a PNG/JPEG was uploaded under that name.
-    static func markdown(_ ctx: ReportContext, description: String, id: String, repo: String?, screenshotFile: String?) -> String {
+    static func markdown(_ ctx: ReportContext, description: String, jsonURL: String?, screenshotURL: String?) -> String {
         let dev = deviceInfo()
         var s = ""
         s += description.isEmpty ? "_(no description)_\n\n" : description + "\n\n"
@@ -139,18 +145,19 @@ enum ReportUploader {
         if let at = ctx.body["at"] as? String { s += "**At:** \(at)\n" }
         if ctx.body["trimmed"] as? Bool == true { s += "_Logs were trimmed by the engine._\n" }
         s += "\n"
-        if let repo = repo {
-            if let file = screenshotFile {
-                s += "![screenshot](https://github.com/\(repo)/blob/main/reports/\(file)?raw=true)\n\n"
-            }
-            s += "[Full report JSON](https://github.com/\(repo)/blob/main/reports/\(id).json)\n\n"
+        if let shot = screenshotURL { s += "![screenshot](\(shot))\n\n" }
+        if let json = jsonURL { s += "[Full report JSON](\(json))\n\n" }
+        var lines = Array(ctx.logs.suffix(40)).map { $0.replacingOccurrences(of: "```", with: "'''") }
+        func logBlock() -> String {
+            if lines.isEmpty { return "" }
+            var b = "<details><summary>Last \(lines.count) log lines</summary>\n\n```text\n"
+            b += lines.joined(separator: "\n")
+            b += "\n```\n\n</details>\n"
+            return b
         }
-        let lines = Array(ctx.logs.suffix(40))
-        if !lines.isEmpty {
-            // A fence inside a log line would break the block; keep it inert.
-            let safe = lines.map { $0.replacingOccurrences(of: "```", with: "'''") }
-            s += "<details><summary>Last \(lines.count) log lines</summary>\n\n```text\n" + safe.joined(separator: "\n") + "\n```\n\n</details>\n"
-        }
+        // Over the limit: drop the oldest log lines, never cut the end (keeps <details> and the fence closed).
+        while !lines.isEmpty && s.count + logBlock().count > 60_000 { lines.removeFirst() }
+        s += logBlock()
         if s.count > 60_000 { s = String(s.prefix(59_900)) + "\n\n_(truncated)_\n" }
         return s
     }
@@ -158,7 +165,7 @@ enum ReportUploader {
     /// Markdown + JSON, for the "Copy report" fallback.
     static func copyText(_ ctx: ReportContext, description: String) -> String {
         let json = String(data: jsonData(ctx, description: description), encoding: .utf8) ?? "{}"
-        return markdown(ctx, description: description, id: "", repo: nil, screenshotFile: nil)
+        return markdown(ctx, description: description, jsonURL: nil, screenshotURL: nil)
             + "\n```json\n" + json + "\n```\n"
     }
 
@@ -175,20 +182,21 @@ enum ReportUploader {
     static func send(_ ctx: ReportContext, description: String, includeScreenshot: Bool,
                      token: String, repo: String,
                      progress: @escaping @MainActor (String) -> Void) async throws -> Result {
+        if isPublicRepo(repo) { throw ReportError(message: "This repo is public; reports must go to a private repo. Change Report repo in Settings > Friction.") }
         guard validRepo(repo) else { throw ReportError(message: "Report repo \"\(repo)\" is not in owner/name form. Fix it in Settings > Friction.") }
         let id = makeID()
         await progress("Uploading report…")
-        try await putFile(repo: repo, path: "reports/\(id).json", data: jsonData(ctx, description: description),
+        let jsonURL = try await putFile(repo: repo, path: "reports/\(id).json", data: jsonData(ctx, description: description),
                           message: "Report \(id)", token: token)
-        var shotFile: String?
+        var shotURL: String?
         if includeScreenshot, let img = ctx.screenshot, let shot = screenshotData(img) {
             await progress("Uploading screenshot…")
             let name = "\(id).\(shot.ext)"
-            try await putFile(repo: repo, path: "reports/\(name)", data: shot.data, message: "Screenshot \(id)", token: token)
-            shotFile = name
+            let u = try await putFile(repo: repo, path: "reports/\(name)", data: shot.data, message: "Screenshot \(id)", token: token)
+            shotURL = u + (u.contains("?") ? "&raw=true" : "?raw=true")
         }
         await progress("Opening issue…")
-        let body = markdown(ctx, description: description, id: id, repo: repo, screenshotFile: shotFile)
+        let body = markdown(ctx, description: description, jsonURL: jsonURL, screenshotURL: shotURL)
         let issue: [String: Any] = ["title": title(ctx, description: description), "body": body]
         let data = try await request(repo: repo, path: "issues", method: "POST",
                                      json: try JSONSerialization.data(withJSONObject: issue), token: token)
@@ -196,10 +204,16 @@ enum ReportUploader {
         return Result(number: obj?["number"] as? Int ?? 0, url: obj?["html_url"] as? String ?? "")
     }
 
-    private static func putFile(repo: String, path: String, data: Data, message: String, token: String) async throws {
+    /// Returns the file's html_url from GitHub's response (works on any default branch).
+    private static func putFile(repo: String, path: String, data: Data, message: String, token: String) async throws -> String {
         let body: [String: Any] = ["message": message, "content": data.base64EncodedString()]
-        _ = try await request(repo: repo, path: "contents/\(path)", method: "PUT",
-                              json: try JSONSerialization.data(withJSONObject: body), token: token)
+        let resp = try await request(repo: repo, path: "contents/\(path)", method: "PUT",
+                                     json: try JSONSerialization.data(withJSONObject: body), token: token)
+        let obj = (try? JSONSerialization.jsonObject(with: resp)) as? [String: Any]
+        guard let url = (obj?["content"] as? [String: Any])?["html_url"] as? String else {
+            throw ReportError(message: "GitHub saved \(path) but did not return its URL.")
+        }
+        return url
     }
 
     private static func request(repo: String, path: String, method: String, json: Data, token: String) async throws -> Data {
