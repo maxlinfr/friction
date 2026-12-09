@@ -13,8 +13,12 @@ const NO_FRICTION = { config: { intensity: 0 } }; // most tests: no loading hold
 // ([id^="clipsoverlay"]) holding an unlabelled role=button tap layer (mute toggle, with the
 // mute icon inside it), the Like button, the author link and a labelled "More" button.
 // Instagram's handlers sit on the document in the bubble phase, like React's root listener.
-// The tap layer toggles mute on pointerup (as on the phone) and counts every event it gets.
-const buildReel = (liked = false) => {
+// The tap layer toggles mute on pointerup and counts every event it gets. Variant
+// { muteOn: 'pointerdown' } (owner report 2026-12-09: every tap toggled mute once the downs
+// passed through): it toggles its own mute state (ig.igMuted) on pointerdown and writes it to the
+// video, like the phone. `opt`: `liked` (boolean) or { liked, muteOn }.
+const buildReel = (opt) => {
+  const { liked = false, muteOn = 'pointerup' } = opt && typeof opt === 'object' ? opt : { liked: !!opt };
   for (const id of ['v2', 'clip3']) document.getElementById(id).remove();
   const SVG = 'http://www.w3.org/2000/svg';
   const icon = (label) => {
@@ -46,15 +50,29 @@ const buildReel = (liked = false) => {
   a.href = '/someone/';
   a.textContent = 'someone';
   a.style.cssText = 'position:absolute;left:8px;bottom:10px';
-  window.ig = { mutes: 0, likes: 0, more: 0, author: 0, lastMute: null, noMute: false, seen: {} };
+  window.ig = { mutes: 0, likes: 0, more: 0, author: 0, lastMute: null, noMute: false, seen: {}, trusted: {}, igMuted: v.muted, muteLog: [] };
   const onTapLayer = (e) => e.target instanceof Element && !!e.target.closest('#taplayer');
   for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'touchcancel', 'mousedown', 'mouseup', 'click', 'dblclick']) {
-    document.addEventListener(type, (e) => { if (onTapLayer(e)) window.ig.seen[type] = (window.ig.seen[type] || 0) + 1; });
+    document.addEventListener(type, (e) => {
+      if (!onTapLayer(e)) return;
+      window.ig.seen[type] = (window.ig.seen[type] || 0) + 1;
+      if (e.isTrusted) window.ig.trusted[type] = (window.ig.trusted[type] || 0) + 1; // the user's own, not replays
+    });
+  }
+  if (muteOn === 'pointerdown') {
+    document.addEventListener('pointerdown', (e) => {
+      if (!onTapLayer(e) || window.ig.noMute || (window.ig.trustedOnly && !e.isTrusted)) return;
+      window.ig.mutes++;
+      window.ig.igMuted = !window.ig.igMuted;
+      window.ig.muteLog.push({ to: window.ig.igMuted, trusted: e.isTrusted });
+      v.muted = window.ig.igMuted;
+    });
   }
   let down = null;
   document.addEventListener('pointerdown', (e) => { down = onTapLayer(e) ? { x: e.clientX, y: e.clientY } : null; });
   document.addEventListener('pointercancel', () => { down = null; });
   document.addEventListener('pointerup', (e) => {
+    if (muteOn !== 'pointerup') return;
     const d = down;
     down = null;
     if (!onTapLayer(e) || window.ig.noMute || !d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;
@@ -490,4 +508,125 @@ test('switched off while paused: the reel plays again and the overlay goes', asy
   await ig.runFor(1100);
   expect(await state(page)).toMatchObject({ paused: false, ui: 0 });
   expect(await logs(page)).toMatch(/tap: switched off while paused/);
+});
+
+// Owner report 2026-12-09: with every down passed through (swiping needs them), Instagram toggled
+// mute on the touch-down of every tap. Its muted write is now held back until the gesture is
+// decided: dropped for a tap (and its tap replayed so its own mute state flips back), applied for
+// a swipe. These run against the pointerdown variant of the fixture's tap layer.
+test.describe('Instagram toggling mute on the touch-down', () => {
+  const DOWN = { muteOn: 'pointerdown' };
+  /** The video's real muted, below the engine's muted wrapper, and the writes that reached it. */
+  const rawMuted = (page) => page.evaluate(() => window.__media.raw('v1').muted);
+  const mediaMutes = (page) => page.evaluate(() => window.__media.mutes('v1'));
+  async function downReel(ig, page) {
+    await ig.open('/reels/', NO_FRICTION);
+    await page.evaluate(buildReel, DOWN);
+    const c = await ig.play('v1');
+    await expect.poll(() => call(page, c)).toBe('resolved');
+    expect(await rawMuted(page)).toBe(true);
+  }
+
+  // Review 2026-12-09: during a loading hold the video is muted by the hold, but Instagram reads its
+  // own value (sound on). A tap then must still be replayed, so Instagram's state stays in line.
+  test('tap during a loading hold with sound on: sound stays on, Instagram\'s mute state matches the video', async ({ ig, page }) => {
+    await ig.open('/reels/');
+    await page.evaluate(buildReel, DOWN);
+    await page.evaluate(() => { const v = document.getElementById('v1'); v.muted = false; window.ig.igMuted = false; });
+    await ig.play('v1');
+    expect(await ig.overlays()).toHaveLength(1); // held
+    await tapVideo(page, 1, AWAY);
+    await ig.runFor(WINDOW + 200);
+    const s = await state(page);
+    expect(s.paused).toBe(true); // the tap paused it (and ended the hold)
+    expect(await rawMuted(page)).toBe(false); // sound on, as before the hold
+    expect(s.igMuted).toBe(false); // Instagram agrees
+    expect(await logs(page)).toMatch(/replaying Instagram's tap/);
+  });
+
+  test('single tap: pauses, the sound never changes, Instagram\'s own mute state ends equal to the video\'s', async ({ ig, page }) => {
+    await downReel(ig, page);
+    await tapVideo(page, 1, AWAY);
+    // Instagram's write on the down is held back: the video is still muted, and Instagram reads
+    // back its own value until the gesture is settled.
+    expect(await rawMuted(page)).toBe(true);
+    await ig.runFor(WINDOW + 20);
+    const s = await state(page);
+    expect(s).toMatchObject({ paused: true, ui: 1, muted: true, igMuted: true, likes: 0 });
+    expect(await rawMuted(page)).toBe(true);
+    // The only write that reached the video is the replay's (muted=true, a no-op): never unmuted.
+    expect(await mediaMutes(page)).toEqual([true]);
+    // The real down toggled it, the replayed tap toggled it back.
+    expect(s.muteLog).toEqual([{ to: false, trusted: true }, { to: true, trusted: false }]);
+    noTapEnd(s.trusted); // the user's tap end never reached Instagram (the replay's events are ours)
+    expect(s.trusted.pointerdown).toBe(1);
+    const text = await logs(page);
+    expect(text).toMatch(/tap: Instagram set muted=false during pointerdown, held back \(tap\)/);
+    expect(text).toMatch(/tap: held-back muted=false \(pointerdown\) dropped \(tap\), replaying Instagram's tap so its mute matches the video \(muted=true\)/);
+    expect(text).toMatch(/tap: replay: Instagram set muted=true, video muted=true/);
+    // A second single tap resumes, still no sound change.
+    await tapVideo(page, 1, AWAY);
+    await ig.runFor(WINDOW + 20);
+    expect(await state(page)).toMatchObject({ paused: false, ui: 0, muted: true, igMuted: true });
+    expect(await mediaMutes(page)).toEqual([true, true]);
+  });
+
+  test('double tap: likes, never pauses, the sound never changes', async ({ ig, page }) => {
+    await downReel(ig, page);
+    await tapVideo(page, 2);
+    await ig.runFor(1000);
+    const s = await state(page);
+    expect(s).toMatchObject({ likes: 1, label: 'Unlike', paused: false, ui: 0, muted: true, igMuted: true });
+    expect(await rawMuted(page)).toBe(true);
+    expect(await mediaMutes(page)).toEqual([true, true]); // only the replays' no-op writes: never unmuted
+    expect(s.muteLog.map((m) => m.to)).toEqual([false, true, false, true]); // each tap's toggle, then its replay
+  });
+
+  test('a swipe passes through whole: Instagram\'s mute write is applied as normal', async ({ ig, page }) => {
+    await downReel(ig, page);
+    const p = await centre(page, '#reel');
+    await page.mouse.move(p.x, p.y);
+    await page.mouse.down();
+    expect(await rawMuted(page)).toBe(true); // held while it could still be a tap...
+    expect((await state(page)).muted).toBe(false); // ...while Instagram reads back what it set
+    await page.mouse.move(p.x, p.y - 60, { steps: 5 });
+    expect(await rawMuted(page)).toBe(false); // moved: a swipe, Instagram's write applied at once
+    await page.mouse.up();
+    await ig.runFor(1000);
+    const s = await state(page);
+    expect(s).toMatchObject({ paused: false, ui: 0, likes: 0, muted: false, igMuted: false, mutes: 1 });
+    expect(s.seen).toMatchObject({ pointerdown: 1, pointerup: 1 });
+    expect(s.seen.pointercancel).toBeUndefined();
+    expect(await mediaMutes(page)).toEqual([false]);
+    expect(await logs(page)).toMatch(/tap: held-back muted=false \(pointerdown\) applied \(moved\)/);
+  });
+
+  test('Instagram ignores the replayed tap: the video is left alone and the Log says so', async ({ ig, page }) => {
+    await downReel(ig, page);
+    await page.evaluate(() => { window.ig.trustedOnly = true; });
+    await tapVideo(page, 1, AWAY);
+    await ig.runFor(WINDOW + 20);
+    const s = await state(page);
+    expect(s).toMatchObject({ paused: true, muted: true, igMuted: false }); // Instagram's state is now off by one
+    expect(await rawMuted(page)).toBe(true);
+    expect(await mediaMutes(page)).toEqual([]);
+    expect(await logs(page)).toMatch(/tap: replay: no muted write from Instagram within 150 ms; video left as is \(muted=true\), Instagram may think muted=false/);
+  });
+
+  test('the sound button still toggles sound through Instagram (never held back)', async ({ ig, page }) => {
+    await downReel(ig, page);
+    await pauseByTap(ig, page);
+    await tapSel(page, '[data-fr-tapui="sound"]');
+    let s = await state(page);
+    expect(s).toMatchObject({ muted: false, igMuted: false, paused: true, ui: 1 });
+    expect(await rawMuted(page)).toBe(false);
+    await ig.runFor(150);
+    expect(await logs(page)).toMatch(/tap: sound on via Instagram/);
+    await tapSel(page, '[data-fr-tapui="sound"]');
+    await ig.runFor(WINDOW + 150);
+    s = await state(page);
+    expect(s).toMatchObject({ muted: true, igMuted: true, paused: true, ui: 1 });
+    expect(await mediaMutes(page)).toEqual([true, false, true]); // the pausing tap's replay (no-op), then the two sound taps
+    expect(await logs(page)).toMatch(/tap: sound off via Instagram/);
+  });
 });

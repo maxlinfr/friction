@@ -1243,6 +1243,138 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   };
   let origPlay, origPause, holdSeq = 0;
 
+  // ---- media property locks (owner report 2026-12-09: "it shows the overlay but the actual video
+  // keeps playing"). A hold preloads at playbackRate 0; something set the rate back (Instagram's
+  // player, the media load algorithm, or iOS before data arrives). So while a hold preloads an
+  // element, writes to its playbackRate / defaultPlaybackRate / muted by anyone but us are
+  // recorded and applied at release, not applied now. Our own writes go straight to the
+  // browser's setters (rawSet / setRate). The same muted wrapper holds back Instagram's mute
+  // toggle during a tap on a reel (see "Reels taps like the app"). Getters stay the browser's,
+  // except muted while a write of Instagram's is held: it reads back what Instagram last set.
+  const MEDIA_PROPS = {};
+  try {
+    for (const k of ['playbackRate', 'defaultPlaybackRate', 'muted']) {
+      const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, k);
+      if (d && d.get && d.set && d.configurable) MEDIA_PROPS[k] = d;
+    }
+  } catch (_) {}
+  const rawGet = (el, k) => { const d = MEDIA_PROPS[k]; return d ? d.get.call(el) : el[k]; };
+  const rawSet = (el, k, v) => { const d = MEDIA_PROPS[k]; if (d) d.set.call(el, v); else el[k] = v; };
+  const setRate = (el, v) => rawSet(el, 'playbackRate', v);
+  // Logs a line once per hold per key (each lock says once that it fired).
+  const hlog = (h, key, ...a) => { const l = h.logged || (h.logged = {}); if (l[key]) return; l[key] = true; log('hold #' + h.id, ...a); };
+  // Our own 'pause' / 'volumechange' events are hidden from Instagram: a capture listener on
+  // window (the first listener any event meets) stops them, for that element only, only for
+  // writes we just made (each expected event is counted when we cause it, and expires after 1 s).
+  const OWN_EV_MS = 1000;
+  const ownEvLogged = {};
+  function ownEvent(el, type) {
+    try { const m = el.__frOwnEv || (el.__frOwnEv = {}); (m[type] || (m[type] = [])).push(now()); } catch (_) {}
+  }
+  function ownEventUndo(el, type) { try { el.__frOwnEv[type].pop(); } catch (_) {} }
+  for (const type of ['pause', 'volumechange']) {
+    try {
+      addEventListener(type, (e) => {
+        try {
+          const el = e.target, q = el && el.__frOwnEv && el.__frOwnEv[type];
+          if (!q || !q.length) return;
+          const t = now();
+          while (q.length && t - q[0] > OWN_EV_MS) q.shift();
+          if (!q.length) return;
+          q.shift();
+          e.stopImmediatePropagation();
+          if (!ownEvLogged[type]) { ownEvLogged[type] = true; log('hid our own', type, 'event from Instagram (first this session)'); }
+        } catch (_) {}
+      }, true);
+    } catch (_) {}
+  }
+  // Sets muted ourselves; the 'volumechange' it causes is hidden. Returns whether it took.
+  function ourMute(el, v) {
+    try {
+      const before = !!rawGet(el, 'muted');
+      if (before === v) return true;
+      ownEvent(el, 'volumechange');
+      try { rawSet(el, 'muted', v); } catch (_) {}
+      if (!!rawGet(el, 'muted') !== before) return true;
+      ownEventUndo(el, 'volumechange');
+    } catch (_) {}
+    return false;
+  }
+  // Writes to the rate properties while a hold preloads the element: recorded, not applied.
+  function rateHook(el, k, v) {
+    const h = el.__frHold;
+    if (!h || !h.rateSet) return false;
+    const n = Number(v);
+    if (!isFinite(n)) return false; // the browser's own setter throws, as usual
+    if (k === 'playbackRate') h.igRate = n; else h.igDefault = n;
+    hlog(h, k, 'preload: Instagram set ' + k + '=' + n + ', held at 0 (applied at release)');
+    return true;
+  }
+  // A muted write while a hold preloads the element: recorded (applied at release), not applied.
+  function holdMute(el, v) {
+    const h = el.__frHold;
+    if (!h || !h.muteSet) return false;
+    h.igMuted = v;
+    hlog(h, 'muted', 'preload: Instagram set muted=' + v + ', kept muted (applied at release)');
+    return true;
+  }
+  function mutedHook(el, v) {
+    v = !!v;
+    const d = el.__frDefer;
+    if (d && d.replaying) { d.writes.push(v); d.landed = true; } // our replay of Instagram's tap: its write lands
+    else if (!(now() < (el.__frSoundUntil || 0))) {
+      if (tapDefer(el, v)) return true;
+      tapMuteMiss(el, v);
+    }
+    return holdMute(el, v);
+  }
+  // For the Log: a muted write on Reels during a real touch that was NOT held back, and why
+  // (once per session per reason), so a Report shows if the tap hold-back misses Instagram's mute.
+  const tapMissLogged = {};
+  function tapMuteMiss(el, v) {
+    try {
+      if (!tapOn()) return;
+      const ev = window.event;
+      if (!ev || !ev.isTrusted || !/^(pointer|touch|mouse|click)/.test(ev.type)) return;
+      const g = tapG;
+      const why = !g ? 'no tap in progress' : g.kind !== 'reel' ? 'on our pause overlay'
+        : !g.reel || g.reel.video !== el ? 'not the tapped reel\'s video' : 'not a tap';
+      if (tapMissLogged[why]) return;
+      tapMissLogged[why] = true;
+      log('tap: Instagram set muted=' + v + ' during ' + ev.type + ', not held back (' + why + ')');
+    } catch (_) {}
+  }
+  // What Instagram reads back while one of its muted writes is held: its own last wish.
+  function mutedView(el) {
+    const d = el.__frDefer;
+    if (d && !d.landed) return d.v;
+    const h = el.__frHold;
+    if (h && h.muteSet) return h.igMuted !== undefined ? h.igMuted : h.prevMuted;
+    return undefined;
+  }
+  function wrapMediaProp(k, hook, view) {
+    const d = MEDIA_PROPS[k];
+    if (!d) return;
+    Object.defineProperty(HTMLMediaElement.prototype, k, {
+      configurable: true,
+      enumerable: d.enumerable,
+      get: view ? function () {
+        try { const v = view(this); if (v !== undefined) return v; } catch (_) {}
+        return d.get.call(this);
+      } : d.get,
+      set(v) {
+        let held = false;
+        try { held = hook(this, v); } catch (_) {}
+        if (!held) d.set.call(this, v);
+      },
+    });
+  }
+  try {
+    wrapMediaProp('playbackRate', (el, v) => rateHook(el, 'playbackRate', v));
+    wrapMediaProp('defaultPlaybackRate', (el, v) => rateHook(el, 'defaultPlaybackRate', v));
+    wrapMediaProp('muted', mutedHook, mutedView);
+  } catch (_) {}
+
   // A hold is one play() request being delayed: { id, src, tok, timer, waiting, promise, ... }.
   // Every play() for that element during the hold gets the same promise; pause() cancels it
   // and, like native play(), rejects it with an AbortError. The old code kept handing a
@@ -1288,11 +1420,72 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   const HAVE_CURRENT_DATA = 2, HAVE_FUTURE_DATA = 3;
   let preloadOff = false;
   const canPlayNow = (el) => { try { return el.readyState >= HAVE_FUTURE_DATA; } catch (_) { return true; } };
-  // Gives the element back its own playback rate (the one it had before the hold).
+  // Ends the preload's locks: back to where the hold started (if the video moved), then the rate,
+  // the default rate and the sound, each as Instagram last asked during the hold, or as before it.
+  // Every way a hold ends comes through here: release, cancel (pause), endPreload (removal,
+  // leaving the surface), the cap and preloadOff (both release), a rejected preload play().
+  // A source change during the hold keeps the locks (the new source preloads behind them).
   function restoreRate(el, h) {
-    if (!h.rateSet) return;
-    h.rateSet = false;
-    try { el.playbackRate = h.prevRate || 1; } catch (_) {}
+    try { if (h.guardT) { clearInterval(h.guardT); h.guardT = 0; } } catch (_) {}
+    if (h.rateSet || h.prePaused) seekBack(el, h);
+    const ig = [];
+    if (h.rateSet) {
+      h.rateSet = false;
+      if (h.igRate !== undefined) ig.push('rate ' + h.igRate);
+      try { setRate(el, h.igRate !== undefined ? h.igRate : (h.prevRate || 1)); } catch (_) {}
+    }
+    if (h.defaultSet) {
+      h.defaultSet = false;
+      if (h.igDefault !== undefined) ig.push('default rate ' + h.igDefault);
+      const d = h.igDefault !== undefined ? h.igDefault : h.prevDefault;
+      try { rawSet(el, 'defaultPlaybackRate', finite(d) ? d : 1); } catch (_) {}
+    }
+    if (h.muteSet) {
+      h.muteSet = false;
+      if (h.igMuted !== undefined) ig.push('muted ' + h.igMuted);
+      ourMute(el, h.igMuted !== undefined ? h.igMuted : !!h.prevMuted);
+    }
+    if (ig.length) log('hold #' + h.id, 'applied what Instagram set during the hold:', ig.join(', '));
+  }
+  // The video moved forward during the hold (see guard): back to where the hold started.
+  function seekBack(el, h) {
+    try {
+      if (!finite(h.t0)) return;
+      const dt = el.currentTime - h.t0;
+      if (!(dt > 0.01)) return;
+      el.currentTime = h.t0;
+      log('hold #' + h.id, 'seeked back ' + dt.toFixed(2) + ' s to where the hold started');
+    } catch (_) {}
+  }
+  // Motion guard: the last layer. While a hold preloads an element, on 'timeupdate', 'playing',
+  // 'ratechange' and every 250 ms: a rate that isn't 0 is set back to 0; if that doesn't take, or
+  // the position has moved on anyway, the element is paused instead (origPause, never MP.pause,
+  // and its 'pause' event hidden from Instagram). Buffered data stays; release seeks back.
+  const GUARD_MOVE_S = 0.05;
+  let defaultRefusedLogged = false;
+  function guard(el, h, why) {
+    try {
+      if (el.__frHold !== h || !h.rateSet || h.prePaused) return;
+      const r = rawGet(el, 'playbackRate');
+      if (r !== 0) {
+        try { setRate(el, 0); } catch (_) {}
+        if (rawGet(el, 'playbackRate') === 0) hlog(h, 'rezero', 'preload: playbackRate was ' + r + ' (' + why + '), set back to 0');
+      }
+      const r2 = rawGet(el, 'playbackRate');
+      const dt = el.currentTime - (finite(h.t0) ? h.t0 : 0);
+      if (!(dt > GUARD_MOVE_S) && r2 === 0) return;
+      h.prePaused = true;
+      if (!el.paused) { ownEvent(el, 'pause'); origPause.call(el); }
+      log('hold #' + h.id, 'preload: video moved at rate 0 (rate ' + r2 + ', +' + Math.max(0, dt).toFixed(2) + ' s, ' + why +
+        '), paused it instead');
+    } catch (_) {}
+  }
+  for (const type of ['timeupdate', 'playing', 'ratechange']) {
+    try {
+      addEventListener(type, (e) => {
+        try { const el = e.target, h = el && el.__frHold; if (h && h.rateSet) guard(el, h, type); } catch (_) {}
+      }, true);
+    } catch (_) {}
   }
   // Starts (or, after a source change, restarts) the real play() at rate 0. If rate 0 is refused
   // or the play() is rejected, the hold carries on as before: the real play() at release.
@@ -1302,24 +1495,57 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       const n = (h.pre = (h.pre || 0) + 1);
       if (!h.rateSet) {
         // A stall left over from the element's previous source: its rate is ours now.
-        h.prevRate = el.__frStalling ? (el.__frPrevRate || 1) : (el.playbackRate || 1);
+        h.prevRate = el.__frStalling ? (el.__frPrevRate || 1) : (rawGet(el, 'playbackRate') || 1);
         el.__frStalling = false;
         el.__frStallPaused = false;
       }
-      try { el.playbackRate = 0; } catch (_) {}
-      if (el.playbackRate !== 0) {
+      try { setRate(el, 0); } catch (_) {}
+      if (rawGet(el, 'playbackRate') !== 0) {
         h.preload = false;
-        try { el.playbackRate = h.prevRate || 1; } catch (_) {}
+        try { setRate(el, h.prevRate || 1); } catch (_) {}
         log('hold #' + h.id, 'preload skipped: playbackRate 0 refused');
         return;
       }
       h.rateSet = true;
       h.preload = true;
+      // (a) the media load algorithm resets the rate to defaultPlaybackRate: make that 0 too.
+      if (!h.defaultSet) {
+        try {
+          h.prevDefault = rawGet(el, 'defaultPlaybackRate');
+          h.defaultSet = true;
+          rawSet(el, 'defaultPlaybackRate', 0);
+          if (rawGet(el, 'defaultPlaybackRate') !== 0 && !defaultRefusedLogged) {
+            defaultRefusedLogged = true;
+            log('hold #' + h.id, 'preload: defaultPlaybackRate 0 refused');
+          }
+        } catch (_) {}
+      }
+      // (b) silence: no sound, whatever happens to the rate.
+      if (!h.muteSet) {
+        h.prevMuted = !!rawGet(el, 'muted');
+        h.muteSet = true;
+        if (!h.prevMuted) {
+          if (ourMute(el, true)) hlog(h, 'mute', 'preload: muted for the hold (sound was on)');
+          else hlog(h, 'mute', 'preload: muting refused');
+        }
+      }
+      // (c) where the hold starts; the guard watches from here.
+      h.prePaused = false;
+      try { h.t0 = el.currentTime; } catch (_) { h.t0 = NaN; }
+      if (!h.guardT) {
+        h.guardT = setInterval(() => {
+          try {
+            if (el.__frHold !== h || !h.rateSet) { clearInterval(h.guardT); h.guardT = 0; return; }
+            guard(el, h, 'poll');
+          } catch (_) {}
+        }, 250);
+      }
       let p;
       try { p = origPlay.call(el); } catch (e) { p = Promise.reject(e); }
       Promise.resolve(p).catch((e) => {
         try {
           if (el.__frHold !== h || h.pre !== n) return; // a newer attempt, or the hold is over
+          if (h.prePaused) return; // the guard paused it: expected, the hold carries on
           h.preload = false;
           restoreRate(el, h);
           log('hold #' + h.id, 'preload play() rejected', (e && e.name) + ', loading starts at release');
@@ -1344,7 +1570,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       };
       const onEv = (e) => {
         try {
-          if (e.type === 'timeupdate' ? el.currentTime > t0 : canPlayNow(el)) ready(e.type);
+          // (A position change after the guard paused it says nothing about data having arrived.)
+          if (e.type === 'timeupdate' ? !h.prePaused && el.currentTime > t0 : canPlayNow(el)) ready(e.type);
         } catch (_) {}
       };
       const evs = ['canplay', 'canplaythrough', 'playing', 'timeupdate'];
@@ -1394,7 +1621,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     el.__frHold = null;
     clearTimeout(h.timer);
     stopWait(h);
-    restoreRate(el, h); // pause() itself follows (MP.pause)
+    restoreRate(el, h); // MP.pause has already stopped a preloading element: no sound on the way out
     hideOverlay(el);
     log('hold #' + h.id, 'cancelled:', why);
     h.reject(abortError('a call to ' + why));
@@ -1474,15 +1701,20 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     origPause = MP.pause;
 
     MP.pause = function () {
+      let done = false, r;
       try {
         this.__frTok = (this.__frTok || 0) + 1; // cancels any pending hold / stall
         clearTimeout(this.__frStallT);
         this.__frStallPaused = false; // never auto-resume a video the user paused
         endStall(this);
+        // A preloading element stops first, then gets its rate and sound back (never a moment
+        // of sound at the restored rate on the way to a pause).
+        const h = this.__frHold;
+        if (h && (h.rateSet || h.muteSet)) { r = origPause.apply(this, arguments); done = true; }
         cancelHold(this, 'pause()');
         hideOverlay(this);
       } catch (_) {}
-      return origPause.apply(this, arguments);
+      return done ? r : origPause.apply(this, arguments);
     };
 
     MP.play = function () {
@@ -1643,11 +1875,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       if (el.__frHold) return; // a loading hold owns the element (and its rate-0 preload)
       if (el.__frUP) return; // paused by the user's tap
       if (!el.isConnected || el.paused || el.ended || !videoSurface()) return;
-      el.__frPrevRate = el.playbackRate || 1;
+      el.__frPrevRate = rawGet(el, 'playbackRate') || 1;
       el.__frStalling = true;
       el.__frStallPaused = false;
-      try { el.playbackRate = 0; } catch (_) {}
-      if (el.playbackRate !== 0) { el.__frStallPaused = true; origPause.call(el); }
+      try { setRate(el, 0); } catch (_) {}
+      if (rawGet(el, 'playbackRate') !== 0) { el.__frStallPaused = true; origPause.call(el); }
       showOverlay(el, false);
       const d = delay(T.stall);
       log('stall', d | 0);
@@ -1670,18 +1902,18 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     el.__frStalling = false;
     try {
       if (el.__frStallPaused) { el.__frStallPaused = false; origPlay.call(el); }
-      else el.playbackRate = el.__frPrevRate || 1;
+      else setRate(el, el.__frPrevRate || 1);
     } catch (_) {}
   }
 
   // ---------------------------------------------- 5. audio arrives late
   function lateAudio(el) {
     try {
-      if (!EFFECTS.lateAudio || el.muted || Math.random() > 0.35 * Math.min(1, M)) return;
+      if (!EFFECTS.lateAudio || rawGet(el, 'muted') || Math.random() > 0.35 * Math.min(1, M)) return;
       el.__frMuting = true;
-      el.muted = true;
+      rawSet(el, 'muted', true);
       setTimeout(() => {
-        if (el.__frMuting) el.muted = false; // skip if the user touched mute meanwhile
+        if (el.__frMuting) rawSet(el, 'muted', false); // skip if the user touched mute meanwhile
         el.__frMuting = false;
       }, delay({ base: 400, cap: 1200 }));
     } catch (_) {}
@@ -1690,7 +1922,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     try {
       const el = e.target;
       // A mute change we didn't just make came from the user — respect it.
-      if (el && el.__frMuting && !el.muted) el.__frMuting = false;
+      if (el && el.__frMuting && !rawGet(el, 'muted')) el.__frMuting = false;
     } catch (_) {}
   }, true);
 
@@ -1763,6 +1995,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   //   - our own synthetic events (the sound button's, the cancels) are untrusted: always passed.
   // A tap = pointerup within TAP_MOVE px and TAP_TIME ms of its pointerdown, one finger, with no
   // scroll of the reel in between. Anything else is a swipe and does nothing.
+  // Instagram also toggles mute on the down, which must pass: its muted write is held back until
+  // the gesture is decided, then dropped for a tap or applied for a swipe (see tapDefer).
   // Like button structure (owner's phone): the reel's UI is [id^="clipsoverlay"], its Like button
   // holds svg[aria-label="Like"] ("Unlike" once liked). English UI only.
   const TAP = { window: 260 }; // ms between the two taps of a double tap (not a friction number)
@@ -2066,26 +2300,120 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   function tapSound(el) {
     const up = el.__frUP;
     if (!up) return;
-    const before = !!el.muted, tg = up.target;
-    if (tg && tg.isConnected) {
-      const base = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1, button: 0,
-        clientX: up.x, clientY: up.y, screenX: up.x, screenY: up.y };
-      const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
-      const ptr = Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true, width: 1, height: 1 }, base);
-      for (const [C, type, extra] of [[PE, 'pointerdown', { buttons: 1 }], [PE, 'pointerup', { buttons: 0 }],
-        [MouseEvent, 'mousedown', { buttons: 1 }], [MouseEvent, 'mouseup', { buttons: 0 }], [MouseEvent, 'click', { buttons: 0 }]]) {
-        try { tg.dispatchEvent(new C(type, Object.assign({}, C === PE ? ptr : base, extra))); } catch (_) {}
-      }
-    }
+    const before = !!rawGet(el, 'muted');
+    el.__frSoundUntil = now() + TAP_REPLAY_MS; // Instagram's mute writes from this are never held back
+    tapReplay(up.target, up.x, up.y);
     setTimeout(() => {
       try {
-        if (!!el.muted === before) {
-          el.muted = !before;
+        if (!!rawGet(el, 'muted') === before) {
+          rawSet(el, 'muted', !before);
           log('tap: sound', before ? 'on' : 'off', 'via the video (fallback)');
-        } else log('tap: sound', el.muted ? 'off' : 'on', 'via Instagram');
-        if (el.__frUP === up) tapIcon(up, !!el.muted);
+        } else log('tap: sound', rawGet(el, 'muted') ? 'off' : 'on', 'via Instagram');
+        if (el.__frUP === up) tapIcon(up, !!rawGet(el, 'muted'));
       } catch (_) {}
     }, 100);
+  }
+  // The tap sequence Instagram listens to, as synthetic (untrusted) events on `tg` at (x, y).
+  function tapReplay(tg, x, y) {
+    if (!tg || !tg.isConnected) return false;
+    const base = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1, button: 0,
+      clientX: x, clientY: y, screenX: x, screenY: y };
+    const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+    const ptr = Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true, width: 1, height: 1 }, base);
+    for (const [C, type, extra] of [[PE, 'pointerdown', { buttons: 1 }], [PE, 'pointerup', { buttons: 0 }],
+      [MouseEvent, 'mousedown', { buttons: 1 }], [MouseEvent, 'mouseup', { buttons: 0 }], [MouseEvent, 'click', { buttons: 0 }]]) {
+      try { tg.dispatchEvent(new C(type, Object.assign({}, C === PE ? ptr : base, extra))); } catch (_) {}
+    }
+    return true;
+  }
+
+  // ---- Instagram's mute during a tap (owner report 2026-12-09: "every tap toggles mute again").
+  // Instagram's web Reels toggle mute on the touch-down (or something else we must let through,
+  // since swiping needs every down). So a muted write to the tapped reel's video, by anyone but
+  // us, while the gesture is undecided (or within TAP_LATE_MS after it was decided a tap), is held
+  // back: recorded with the event it came on (window.event), not applied; the video's muted reads
+  // back Instagram's value meanwhile. A swipe (moved, scrolled, cancelled, held too long) applies
+  // it, so Instagram's behaviour is unchanged. A tap drops it, and if it would have changed the
+  // sound, Instagram's tap is replayed (tapReplay, like the sound button) so its own mute state
+  // flips back in line with the video; writes from the replay go through for TAP_REPLAY_MS. If
+  // none comes, the video is left alone and the Log says so. The sound button is never held back.
+  const TAP_LATE_MS = 600, TAP_REPLAY_MS = 150;
+  let tapMuteSeen = false;
+  function tapDefer(el, v) {
+    const g = tapG;
+    if (!g || g.kind !== 'reel' || !g.reel || g.reel.video !== el || !tapOn()) return false;
+    const live = !g.done && !g.moved && !g.scrolled && now() - g.at <= TAP_TIME;
+    let type = '';
+    try { const ev = window.event; type = (ev && ev.type) || ''; } catch (_) {}
+    // After the tap, only writes made in response to an input event are its (review 2026-12-09:
+    // e.g. Instagram re-applying its global mute on resume must go through).
+    const late = !!g.done && g.tap && now() - (g.decidedAt || 0) < TAP_LATE_MS && /^(pointer|touch|mouse|click|dblclick)/.test(type);
+    if (!live && !late) return false;
+    let d = el.__frDefer;
+    if (!d || d.g !== g) {
+      d = el.__frDefer = { g, v, type: type || 'no event (async)', writes: [], late };
+      if (live) {
+        setTimeout(() => {
+          try { if (el.__frDefer === d && !g.done) tapMuteSwipe(g, 'held too long for a tap'); } catch (_) {}
+        }, TAP_TIME + 20);
+      }
+    } else d.v = v;
+    if (late) Promise.resolve().then(() => tapMuteTap(g));
+    return true;
+  }
+  function tapMuteSeenLog(d, how) {
+    if (tapMuteSeen) return;
+    tapMuteSeen = true;
+    log('tap: Instagram set muted=' + d.v + ' during ' + d.type + ', held back (' + how + ')');
+  }
+  // The gesture was a tap: drop the held write; replay Instagram's tap if it would have changed the sound.
+  function tapMuteTap(g) {
+    const v = g && g.reel && g.reel.video, d = v && v.__frDefer;
+    if (!d || d.g !== g || d.replaying) return;
+    tapMuteSeenLog(d, 'tap');
+    // What Instagram would read without this hold-back: the loading hold's own view while it keeps
+    // the video muted, else the video (review 2026-12-09: a tap during a hold desynced the icon).
+    const h = v.__frHold;
+    const raw = h && h.muteSet ? !!(h.igMuted !== undefined ? h.igMuted : h.prevMuted) : !!rawGet(v, 'muted');
+    const what = 'tap: held-back muted=' + d.v + ' (' + d.type + (d.late ? ', after the tap' : '') + ')';
+    if (d.v === raw) { v.__frDefer = null; log(what, 'dropped (tap, no change)'); return; }
+    if (g.replayed) { v.__frDefer = null; log(what, 'dropped (tap); Instagram\'s tap was already replayed once'); return; }
+    g.replayed = true;
+    d.replaying = true;
+    log(what, 'dropped (tap), replaying Instagram\'s tap so its mute matches the video (muted=' + raw + ')');
+    if (!tapReplay(g.target, g.x, g.y)) log('tap: replay impossible, the tap target is gone');
+    d.timer = setTimeout(() => tapReplayDone(v, d), TAP_REPLAY_MS);
+  }
+  function tapReplayDone(v, d) {
+    try {
+      if (v.__frDefer !== d) return;
+      v.__frDefer = null;
+      clearTimeout(d.timer);
+      const raw = !!rawGet(v, 'muted');
+      if (!d.writes.length) {
+        log('tap: replay: no muted write from Instagram within ' + TAP_REPLAY_MS + ' ms; video left as is (muted=' + raw +
+          '), Instagram may think muted=' + d.v);
+      } else log('tap: replay: Instagram set muted=' + d.writes.join(',') + ', video muted=' + raw);
+    } catch (_) {}
+  }
+  // The gesture was not a tap: Instagram's held write is applied (through the hold's lock, if any).
+  function tapMuteSwipe(g, why) {
+    const v = g && g.reel && g.reel.video, d = v && v.__frDefer;
+    if (!d || d.g !== g || d.replaying) return;
+    v.__frDefer = null;
+    tapMuteSeenLog(d, 'swipe');
+    log('tap: held-back muted=' + d.v + ' (' + d.type + ') applied (' + why + ')');
+    if (!holdMute(v, d.v)) rawSet(v, 'muted', d.v);
+  }
+  // A new touch: whatever the previous gesture still holds is settled now.
+  function tapMuteFlush(g) {
+    try {
+      const v = g && g.reel && g.reel.video, d = v && v.__frDefer;
+      if (!d || d.g !== g) return;
+      if (d.replaying) tapReplayDone(v, d);
+      else if (g.done && g.tap) tapMuteTap(g);
+      else tapMuteSwipe(g, 'a new touch began');
+    } catch (_) {}
   }
   // A single tap, once the double-tap window has passed without a second one.
   function dtSingle(p) {
@@ -2159,16 +2487,24 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   function tapDecide(g, x, y) {
     if (g.done) return g.tap;
     g.done = true;
+    g.decidedAt = now();
     g.tap = !g.moved && !g.scrolled && now() - g.at <= TAP_TIME && Math.hypot(x - g.x, y - g.y) <= TAP_MOVE;
-    if (!g.tap) return false;
+    if (!g.tap) {
+      try {
+        tapMuteSwipe(g, g.moved || Math.hypot(x - g.x, y - g.y) > TAP_MOVE ? 'moved' : g.scrolled ? 'scrolled' : 'held too long for a tap');
+      } catch (_) {}
+      return false;
+    }
     try {
       if (g.kind === 'reel') {
         tapCancelFor(g);
         const v = g.reel.video;
-        if (v && !!v.muted !== g.muted0 && !tapMuteLogged) {
+        // The sound changed anyway: not through the muted property, so nothing could hold it back.
+        if (v && !!rawGet(v, 'muted') !== g.muted0 && !tapMuteLogged) {
           tapMuteLogged = true;
-          log('tap: Instagram changed the sound on touch-down');
+          log('tap: the sound changed during the tap, not through video.muted (nothing held back)');
         }
+        tapMuteTap(g);
         onReelTap(g);
         return true;
       }
@@ -2183,30 +2519,41 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     return true;
   }
   let tapMuteLogged = false;
+  // The gesture is no longer a tap (moved, scrolled, cancelled): Instagram's held write applies now.
+  function tapNotTap(g, why) {
+    try { tapMuteSwipe(g, why); } catch (_) {}
+  }
   addEventListener('pointerdown', (e) => {
     try {
       if (!e.isTrusted || !tapOn()) return;
-      if (!e.isPrimary) { if (tapG) tapG.moved = true; return; } // a second finger: not a tap
+      if (!e.isPrimary) { if (tapG) { tapG.moved = true; tapNotTap(tapG, 'a second finger'); } return; } // not a tap
+      if (tapG) tapMuteFlush(tapG);
       const w = tapWhat(e);
       if (!w) { tapG = null; return; }
       if (tapIsOurs(w)) e.stopImmediatePropagation();
       if (!dtArmed) { dtArmed = true; log('tap: armed (pointer events)'); }
       const v = w.reel && w.reel.video;
       tapG = Object.assign(w, { id: e.pointerId, x: e.clientX, y: e.clientY, at: now(), target: e.target,
-        moved: false, scrolled: false, done: false, tap: false, muted0: !!(v && v.muted) });
+        moved: false, scrolled: false, done: false, tap: false, muted0: !!(v && rawGet(v, 'muted')) });
     } catch (_) {}
   }, { capture: true, passive: true });
   addEventListener('pointermove', (e) => { // passed through, only watched
     try {
       const g = tapG;
-      if (g && !g.done && e.pointerId === g.id && Math.hypot(e.clientX - g.x, e.clientY - g.y) > TAP_MOVE) g.moved = true;
+      if (g && !g.done && !g.moved && e.pointerId === g.id && Math.hypot(e.clientX - g.x, e.clientY - g.y) > TAP_MOVE) {
+        g.moved = true;
+        tapNotTap(g, 'moved');
+      }
     } catch (_) {}
   }, { capture: true, passive: true });
   // A scroll of anything holding the tapped element (the Reels scroller, the page) makes it a swipe.
   document.addEventListener('scroll', (e) => {
     try {
       const g = tapG, s = e.target;
-      if (g && !g.done && s && typeof s.contains === 'function' && s.contains(g.target)) g.scrolled = true;
+      if (g && !g.done && !g.scrolled && s && typeof s.contains === 'function' && s.contains(g.target)) {
+        g.scrolled = true;
+        tapNotTap(g, 'scrolled');
+      }
     } catch (_) {}
   }, { capture: true, passive: true });
   addEventListener('pointerup', (e) => {
@@ -2221,7 +2568,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     try {
       if (!e.isTrusted || !tapOn()) return;
       const g = tapG && e.pointerId === tapG.id ? tapG : null;
-      if (g && !g.done) { g.done = true; g.tap = false; }
+      if (g && !g.done) { g.done = true; g.tap = false; tapNotTap(g, 'cancelled'); }
       if (g ? tapIsOurs(g) : tapIsOurs(tapWhat(e))) e.stopImmediatePropagation();
     } catch (_) {}
   }, { capture: true, passive: true });
@@ -2230,7 +2577,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       if (!e.isTrusted || !tapOn()) return;
       const g = tapG, t = e.changedTouches && e.changedTouches[0];
       if (g && !g.done && t) g.touchId = t.identifier;
-      if (e.touches && e.touches.length > 1 && g) g.moved = true;
+      if (e.touches && e.touches.length > 1 && g && !g.done) { g.moved = true; tapNotTap(g, 'a second finger'); }
       if (g && !g.done ? tapIsOurs(g) : tapIsOurs(tapWhat(e))) e.stopImmediatePropagation();
     } catch (_) {}
   }, { capture: true, passive: true });
@@ -2247,7 +2594,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     try {
       if (!e.isTrusted || !tapOn()) return;
       const g = tapG;
-      if (g && !g.done) { g.done = true; g.tap = false; }
+      if (g && !g.done) { g.done = true; g.tap = false; tapNotTap(g, 'cancelled'); }
       if (g && tapIsOurs(g)) e.stopImmediatePropagation();
     } catch (_) {}
   }, { capture: true, passive: true });

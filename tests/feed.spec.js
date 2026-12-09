@@ -43,7 +43,9 @@ test.describe('feed: tap to play', () => {
   });
 
   test('tap -> loading overlay -> plays after a feedTapHold hold; Instagram\'s play() from the tap resolves', async ({ ig, page }) => {
-    await ig.open('/');
+    // Stalls off: one can start 2.5 s after release (measured: 3 runs in 40 failed, before and after
+    // the hold-lock change), and the end of this test looks 3 s after release for no overlay at all.
+    await ig.open('/', { config: { tuning: true }, tune: { effects: { stall: false } } });
     const { feedTapHold, loadingTint } = await ig.T();
     const auto = await ig.play('v1');
     await expect.poll(() => call(page, auto)).toBe('rejected:NotAllowedError');
