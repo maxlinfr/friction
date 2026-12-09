@@ -58,8 +58,10 @@ principle 4's "grows with time on the surface".
 - **Full screen on Reels and stories only.** There, the content runs under the Dynamic Island,
   top to bottom. Every other page starts below the status bar, so Instagram's header never covers
   the clock.
-  - *How:* the web view is always full screen and never resized; a native resize makes the page
-    slide and bounce.
+  - *How:* the web view is full screen and is not resized, with one exception: in a DM thread
+    (`/direct/`) it shrinks to sit above the keyboard, animated with the keyboard's own curve, so iOS
+    never pans the page and the chat header doesn't dip. Elsewhere a native resize makes the page
+    slide and bounce, so Reels comments and Explore search keep the full-bleed behaviour.
   - On non-Reels pages the engine leaves a gap the size of the top inset, filled with a strip in
     Instagram's own page colour (dark mode is rgb 12,16,20, not black).
   - It moves top bars down and pads full-height screens (DMs) inside their own box, so the

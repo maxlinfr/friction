@@ -7,7 +7,7 @@ struct BrowserView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> UIView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()              // keeps you logged in
         config.allowsInlineMediaPlayback = true
@@ -38,12 +38,27 @@ struct BrowserView: UIViewRepresentable {
         if #available(iOS 16.4, *) { webView.isInspectable = true }
         #endif
 
+        // The web view lives in a plain container so it can be shrunk above the keyboard in DM threads.
+        let container = UIView()
+        container.backgroundColor = .systemBackground
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(webView)
+        let bottom = webView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: container.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            bottom,
+        ])
+        context.coordinator.bottomConstraint = bottom
+        context.coordinator.container = container
+
         context.coordinator.attach(webView)
         webView.load(URLRequest(url: Self.home))
-        return webView
+        return container
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {}
+    func updateUIView(_ view: UIView, context: Context) {}
 
     /// Reports (via a callback) when the window or its safe area changes; no layout-pass polling.
     final class InsetReportingWebView: WKWebView {
@@ -63,6 +78,10 @@ struct BrowserView: UIViewRepresentable {
         private var injectedSignature = ""
         private var lastLiveCheck = Date.distantPast
         private var lastSafeTop: Double?
+        weak var container: UIView?
+        var bottomConstraint: NSLayoutConstraint?
+        private var lastKeyboardFrame: CGRect?   // screen coordinates; nil when hidden
+        private var keyboardUp = false
 
         /// The window's top safe-area inset in points, or 0 if there is no window yet.
         private var safeTop: Double { Double(webView?.window?.safeAreaInsets.top ?? 0) }
@@ -86,6 +105,66 @@ struct BrowserView: UIViewRepresentable {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(didBecomeActive),
                 name: UIApplication.didBecomeActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardWillChangeFrame(_:)),
+                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(keyboardWillHide(_:)),
+                name: UIResponder.keyboardWillHideNotification, object: nil)
+            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+                self?.applyKeyboardInset(duration: 0.25, options: [.curveEaseInOut])
+            }
+        }
+
+        // MARK: DM keyboard: resize the web view (like Capacitor's "native" keyboard resize mode)
+        // In /direct/ only: iOS would otherwise pan the page and the chat header dips. Shrinking the
+        // web view so its bottom meets the keyboard's top keeps the composer visible, so no pan.
+        // Other pages (Reels comments, Explore search) keep the full-bleed behaviour.
+
+        private var urlObservation: NSKeyValueObservation?
+
+        private var inDirect: Bool { webView?.url?.path.hasPrefix("/direct/") ?? false }
+
+        private func logKeyboard(_ msg: String) {
+            if FrictionSettings.debug { print("[friction] keyboard:", msg) }
+        }
+
+        @objc private func keyboardWillChangeFrame(_ note: Notification) {
+            guard let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
+            let screenH = webView?.window?.screen.bounds.height ?? UIScreen.main.bounds.height
+            keyboardUp = end.minY < screenH - 1 && end.height > 0
+            lastKeyboardFrame = keyboardUp ? end : nil
+            let (d, o) = animationParams(note)
+            applyKeyboardInset(duration: d, options: o)
+        }
+
+        @objc private func keyboardWillHide(_ note: Notification) {
+            keyboardUp = false
+            lastKeyboardFrame = nil
+            let (d, o) = animationParams(note)
+            applyKeyboardInset(duration: d, options: o)
+        }
+
+        private func animationParams(_ note: Notification) -> (Double, UIView.AnimationOptions) {
+            let d = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+            let curve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 7
+            return (d, UIView.AnimationOptions(rawValue: curve << 16))
+        }
+
+        /// Sets the web view's bottom inset: keyboard height inside /direct/, else 0 (full-bleed).
+        private func applyKeyboardInset(duration: Double, options: UIView.AnimationOptions) {
+            guard let container = container, let constraint = bottomConstraint else { return }
+            var inset: CGFloat = 0
+            if keyboardUp, inDirect, let kb = lastKeyboardFrame {
+                let local = container.convert(kb, from: container.window?.screen.coordinateSpace ?? UIScreen.main.coordinateSpace)
+                inset = max(0, container.bounds.height - local.minY)
+            }
+            guard constraint.constant != -inset else { return }
+            logKeyboard("inset \(inset) path=\(webView?.url?.path ?? "-")")
+            constraint.constant = -inset
+            UIView.animate(withDuration: duration, delay: 0, options: [options, .beginFromCurrentState]) {
+                container.layoutIfNeeded()
+            }
         }
 
         /// (Re)injects config + engine. Called at launch, on settings changes and when a
