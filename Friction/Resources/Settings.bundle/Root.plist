@@ -90,6 +90,20 @@
 			<key>DefaultValue</key>
 			<false/>
 		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTextFieldSpecifier</string>
+			<key>Title</key>
+			<string>Report repo</string>
+			<key>Key</key>
+			<string>reportRepo</string>
+			<key>DefaultValue</key>
+			<string>maxlinfr/friction-reports</string>
+			<key>AutocapitalizationType</key>
+			<string>None</string>
+			<key>AutocorrectionType</key>
+			<string>No</string>
+		</dict>
 	</array>
 </dict>
 </plist>
