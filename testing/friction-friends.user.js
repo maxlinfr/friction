@@ -326,7 +326,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     st.textContent = '@keyframes __frspin{to{transform:rotate(360deg)}}' +
       // On Reels/feed, a video stays invisible until friction releases it. That stops
       // the preloaded next reel from flashing on screen before its loading hold begins.
-      'html[data-fr-v] video:not([data-fr-ok]){opacity:0 !important}';
+      'html[data-fr-v] video:not([data-fr-ok]){opacity:0 !important}' +
+      // The "Use the app" bar above the tab bar (see hideAppBanner).
+      '[data-fr-nagbar]{display:none !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -835,6 +837,33 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
         log('app popup dismissed via', JSON.stringify(String(btn.textContent || btn.getAttribute('aria-label') || '').trim().slice(0, 30)));
       }
     } catch (_) {}
+    try { hideAppBanner(); } catch (_) {}
+  }
+  // Not every nag is a dialog: Instagram also shows a short fixed bar just above the tab bar whose
+  // only text is "Use the app" (report 2026-12-09). Found by position (what sits just above the tab
+  // bar) and its exact text; hidden, not clicked, so nothing on Instagram's side is triggered.
+  const NAG_BANNER = /^(use the app|open (the )?(instagram )?app|get the (instagram )?app|open instagram|switch to the app)$/i;
+  function hideAppBanner() {
+    if (!EFFECTS.appNag || !document.body || NAG_NEVER.test(location.pathname) || typeof document.elementsFromPoint !== 'function') return;
+    const top = tabBar && tabBar.isConnected ? tabBar.getBoundingClientRect().top : innerHeight;
+    const seen = new Set();
+    for (const dy of [4, 16, 30, 50, 80]) {
+      const y = top - dy;
+      if (y <= 0) continue;
+      for (const hit of document.elementsFromPoint(innerWidth / 2, y)) {
+        const fx = fixedAncestor(hit);
+        if (!fx || seen.has(fx)) continue;
+        seen.add(fx);
+        if (fx === tabBar || fx.hasAttribute('data-fr-nagbar') || fx.closest('[data-fr-tune],[data-fr-strip]')) continue;
+        const r = fx.getBoundingClientRect();
+        if (r.width < innerWidth * 0.9 || r.height > 120 || r.height <= 0) continue;
+        const text = String(fx.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text.length > 40 || !NAG_BANNER.test(text)) continue;
+        if (fx.querySelector('input,textarea,[contenteditable]')) continue;
+        fx.setAttribute('data-fr-nagbar', '');
+        log('app banner hidden:', JSON.stringify(text), JSON.stringify(rectOf(fx)));
+      }
+    }
   }
 
   // ------------------------------------- messages to the app: surface + heavy scroll

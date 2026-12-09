@@ -157,6 +157,41 @@ test('an "open the app" popup is dismissed with its own Not now button; other di
   expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/app popup dismissed via "Not now"/);
 });
 
+// Report 2026-12-09 (#1): "Use the app" is not a dialog but a short fixed bar right above the tab bar.
+const addBar = (page, id, text, bottom) => page.evaluate(([id, text, bottom]) => {
+  const b = document.createElement('div');
+  b.id = id;
+  b.style.cssText = 'position:fixed;left:0;right:0;height:35px;background:#fff;bottom:' + bottom + 'px';
+  b.appendChild(document.createElement('a')).textContent = text;
+  const x = b.appendChild(document.createElement('div'));
+  x.setAttribute('role', 'button');
+  x.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg')).setAttribute('aria-label', 'Close');
+  document.body.appendChild(b);
+}, [id, text, bottom]);
+const shown = (page, id) => page.evaluate((id) => getComputedStyle(document.getElementById(id)).display !== 'none', id);
+
+test('the "Use the app" bar above the tab bar is hidden; a different bar there is left alone', async ({ ig, page }) => {
+  await ig.open('/');
+  await page.evaluate(buildBars);
+  await page.evaluate(() => { document.getElementById('reelbox').style.display = 'none'; }); // a feed page
+  await ig.runFor(1500);
+  await addBar(page, 'nagbar', 'Use the app', 90); // sits ~20 px above the 70 px tab bar, like the report
+  await addBar(page, 'otherbar', 'New posts', 140);
+  await ig.runFor(1100);
+  expect(await shown(page, 'nagbar')).toBe(false);
+  expect(await shown(page, 'otherbar')).toBe(true);
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/app banner hidden: "Use the app"/);
+});
+
+test('the "Use the app" bar is never touched on DM pages', async ({ ig, page }) => {
+  await ig.open('/direct/inbox/');
+  await page.evaluate(buildBars);
+  await page.evaluate(() => { document.getElementById('reelbox').style.display = 'none'; });
+  await addBar(page, 'nagbar', 'Use the app', 90);
+  await ig.runFor(2100);
+  expect(await shown(page, 'nagbar')).toBe(true);
+});
+
 // Dialogs that must NEVER be auto-closed, even though they mention the app (strict by design).
 const KEEP = {
   'a comments sheet where a comment says "just use the app"': (d) => {
