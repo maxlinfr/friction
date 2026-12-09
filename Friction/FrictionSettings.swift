@@ -75,6 +75,8 @@ enum FrictionSettings {
     // Downloading and running remote code is not allowed in App Store / TestFlight builds
     // (guideline 2.5.2). This whole section must be compiled out before any submission.
     // TODO(Phase 2): wrap in a compile-time flag (e.g. #if LIVE_ENGINE) that is off for release/TestFlight.
+    // TODO(Phase 2): same for the bug report sheet (ReportUploader.swift, ReportSheet.swift): compile it
+    // out or replace it for TestFlight/App Store; beta testers won't have a GitHub token.
 
     static var liveEngineEnabled: Bool { UserDefaults.standard.bool(forKey: liveEngineKey) }
 
