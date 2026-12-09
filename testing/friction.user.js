@@ -79,6 +79,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     dock: 'UI: Reels dock + lower tab bar',
     gap: 'UI: gap below the status bar (non-Reels)',
     appNag: 'UI: dismiss "open the app" popups',
+    noBounce: 'UI: no page bounce on pages that don\'t scroll',
     doubleTap: 'UI: double-tap a reel to like it',
   };
   const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
@@ -187,6 +188,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       applyVisuals();
       syncSurfaceAttr();
       dismissAppNag();
+      syncBounce();
       if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
       ensureTuneButton();
     } catch (_) {}
@@ -326,7 +328,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // the preloaded next reel from flashing on screen before its loading hold begins.
       'html[data-fr-v] video:not([data-fr-ok]){opacity:0 !important}' +
       // The "Use the app" bar above the tab bar (see hideAppBanner).
-      '[data-fr-nagbar]{display:none !important}';
+      '[data-fr-nagbar]{display:none !important}' +
+      // A page that doesn't scroll itself (a DM chat, Reels) must not rubber-band as a whole (syncBounce).
+      'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -343,6 +347,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     syncDock();
     syncGap();
     syncSurfaceMsg();
+    syncBounce();
   }
 
   // ------------------------------------------ UI: Reels dock + lower tab bar
@@ -862,6 +867,22 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         log('app banner hidden:', JSON.stringify(text), JSON.stringify(rectOf(fx)));
       }
     }
+  }
+  // Rubber-banding: on a page that doesn't scroll itself (a DM thread, Reels: Instagram scrolls an
+  // inner list), dragging past the end of that list pulled the whole page along. There, the page's
+  // own bounce is switched off; pages that do scroll (feed, profiles) keep the native feel.
+  // clientHeight, not innerHeight: WebKit's innerHeight shrinks with the keyboard.
+  function syncBounce() {
+    try {
+      const root = document.documentElement;
+      if (!root || !document.body) return;
+      const se = document.scrollingElement || root;
+      const still = !!EFFECTS.noBounce && se.scrollHeight <= (root.clientHeight || innerHeight) + 2;
+      if (still !== root.hasAttribute('data-fr-still')) {
+        root.toggleAttribute('data-fr-still', still);
+        log('page bounce', still ? 'off (the page does not scroll)' : 'on');
+      }
+    } catch (_) {}
   }
 
   // ------------------------------------- messages to the app: surface + heavy scroll

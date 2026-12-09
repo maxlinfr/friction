@@ -357,6 +357,33 @@ test('DM thread first open: a layer tagged while short is re-tagged full-height 
   expect((await rect(page, 'composer')).bottom).toBe(vh);
 });
 
+// Owner 2026-12-09: on a DM chat the whole page rubber-banded on top of the chat's own scrolling.
+// The bounce itself is iOS-only (desktop WebKit here doesn't report overscroll-behavior), so check the
+// engine's switch and that its rule is in the page: [switched off, rule present].
+const still = (page) => page.evaluate(() => [document.documentElement.hasAttribute('data-fr-still'),
+  [...document.querySelectorAll('style')].some((s) => /html\[data-fr-still\][^{]*\{overscroll-behavior:none/.test(s.textContent))]);
+test('page bounce: off on a page that does not scroll (DM chat), on for a scrolling page (feed)', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/');
+  await build(page, 'dm');
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  expect(await still(page)).toEqual([true, true]);
+  await page.evaluate(() => { // to the feed: a page that scrolls itself
+    for (const id of ['chat', 'bglayer']) document.getElementById(id).remove();
+    history.pushState(null, '', '/');
+    const c = document.createElement('div'); c.style.height = '3000px'; document.body.appendChild(c);
+  });
+  await ig.runFor(1100);
+  expect((await still(page))[0]).toBe(false);
+});
+
+test('page bounce switch off in the tuning panel: the DM page keeps its bounce', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/', { config: { tuning: true }, tune: { effects: { noBounce: false } } });
+  await build(page, 'dm');
+  await ig.runFor(1100);
+  expect((await still(page))[0]).toBe(false);
+});
+
 test('stories are full screen like Reels: no gap, no strip', async ({ ig, page }) => {
   await ig.open('/stories/someone/123/');
   await build(page, 'feed');
