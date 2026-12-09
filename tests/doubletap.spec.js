@@ -48,11 +48,16 @@ const buildReel = (liked = false) => {
   a.style.cssText = 'position:absolute;left:8px;bottom:10px';
   window.ig = { mutes: 0, likes: 0, more: 0, author: 0, lastMute: null, noMute: false, seen: {} };
   const onTapLayer = (e) => e.target instanceof Element && !!e.target.closest('#taplayer');
-  for (const type of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click', 'dblclick']) {
+  for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'touchcancel', 'mousedown', 'mouseup', 'click', 'dblclick']) {
     document.addEventListener(type, (e) => { if (onTapLayer(e)) window.ig.seen[type] = (window.ig.seen[type] || 0) + 1; });
   }
+  let down = null;
+  document.addEventListener('pointerdown', (e) => { down = onTapLayer(e) ? { x: e.clientX, y: e.clientY } : null; });
+  document.addEventListener('pointercancel', () => { down = null; });
   document.addEventListener('pointerup', (e) => {
-    if (!onTapLayer(e) || window.ig.noMute) return;
+    const d = down;
+    down = null;
+    if (!onTapLayer(e) || window.ig.noMute || !d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;
     window.ig.mutes++;
     window.ig.lastMute = { x: e.clientX, y: e.clientY, trusted: e.isTrusted };
     v.muted = !v.muted;
@@ -85,6 +90,10 @@ const rect = (page, sel) => page.evaluate((sel) => {
   const r = e.getBoundingClientRect();
   return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
 }, sel);
+// Instagram may see a tap's down (and gets a cancel for it), never the rest of a tap.
+const noTapEnd = (seen) => {
+  for (const t of ['pointerup', 'touchend', 'mousedown', 'mouseup', 'click', 'dblclick']) expect(seen[t], t).toBeUndefined();
+};
 const logs = async (page) => (await page.evaluate(() => window.__friction.logs())).join('\n');
 const call = (page, i) => page.evaluate((i) => window.fx.callState(i), i);
 const AWAY = { x: 60, y: 240 }; // on the video, clear of our overlay's buttons and Instagram's controls
@@ -118,7 +127,9 @@ test('single tap: paused after the double-tap window, our overlay shown, Instagr
   expect(s.paused).toBe(true);
   expect(s.ui).toBe(1);
   expect(s.mutes).toBe(0);
-  expect(s.seen).toEqual({}); // no pointer / mouse / click event reached Instagram's tap layer
+  noTapEnd(s.seen); // the end of the tap never reached Instagram's tap layer
+  expect(s.seen.pointerdown).toBe(1); // the start did (its swiping needs every down)...
+  expect(s.seen.pointercancel).toBe(1); // ...followed by a cancel
   expect(s.likes).toBe(0);
   expect(s.hearts).toBe(0);
   // Over the video's box; play symbol centred, sound button 16 px above it; only they take taps.
@@ -142,7 +153,8 @@ test('single tap: paused after the double-tap window, our overlay shown, Instagr
   expect(await logs(page)).toMatch(/tap: paused/);
   // Nothing else happens later (no replayed tap, no mute).
   await ig.runFor(2000);
-  expect(await state(page)).toMatchObject({ paused: true, mutes: 0, ui: 1, seen: {} });
+  expect(await state(page)).toMatchObject({ paused: true, mutes: 0, ui: 1 });
+  noTapEnd((await state(page)).seen);
 });
 
 test('tap again on the video resumes (after the window); a tap on the play symbol resumes at once', async ({ ig, page }) => {
@@ -151,13 +163,15 @@ test('tap again on the video resumes (after the window); a tap on the play symbo
   await tapVideo(page, 1, AWAY);
   await ig.runFor(WINDOW + 20);
   let s = await state(page);
-  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 0, seen: {} });
+  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 0 });
+  noTapEnd(s.seen);
   expect(await logs(page)).toMatch(/tap: resumed/);
 
   await pauseByTap(ig, page);
   await tapSel(page, '[data-fr-tapui="play"]');
   s = await state(page); // no clock advance
-  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 0, seen: {} });
+  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 0 });
+  noTapEnd(s.seen);
 });
 
 test('sound button: toggles sound through Instagram\'s own mute, once per tap, and stays paused', async ({ ig, page }) => {
@@ -213,7 +227,8 @@ test('double tap: liked once, a heart pops at the tap point; never paused, mute 
   expect(Math.abs(heart.cy - p.y)).toBeLessThanOrEqual(30);
   await ig.runFor(1000);
   s = await state(page);
-  expect(s).toMatchObject({ likes: 1, hearts: 0, paused: false, ui: 0, mutes: 0, seen: {} });
+  expect(s).toMatchObject({ likes: 1, hearts: 0, paused: false, ui: 0, mutes: 0 });
+  noTapEnd(s.seen);
   expect(await logs(page)).toMatch(/double tap: liked/);
 });
 
@@ -226,7 +241,7 @@ test('triple tap / the browser\'s dblclick: more hearts, still one like, never u
   expect(s.likes).toBe(1);
   expect(s.label).toBe('Unlike');
   expect(s.hearts).toBe(2);
-  expect(s.seen).toEqual({}); // incl. dblclick: Instagram never sees one
+  noTapEnd(s.seen); // incl. dblclick: Instagram never sees one
   await ig.runFor(1000);
   expect(await state(page)).toMatchObject({ mutes: 0, paused: false, ui: 0 });
 });
@@ -296,7 +311,7 @@ test('a paused reel scrolled out of view: the pause is cleared, Instagram may pl
   expect((await state(page)).paused).toBe(false);
 });
 
-test('a swipe (down, move 60 px, up) or a tap with a scroll in between is not a tap; Instagram sees none of it', async ({ ig, page }) => {
+test('a swipe (down, move 60 px, up) or a tap with a scroll in between is not a tap; Instagram sees all of it', async ({ ig, page }) => {
   await playingReel(ig, page);
   const p = await centre(page, '#reel');
   await page.mouse.move(p.x, p.y);
@@ -304,14 +319,22 @@ test('a swipe (down, move 60 px, up) or a tap with a scroll in between is not a 
   await page.mouse.move(p.x, p.y - 60, { steps: 5 });
   await page.mouse.up();
   await ig.runFor(1000);
-  expect(await state(page)).toMatchObject({ paused: false, ui: 0, mutes: 0, likes: 0, hearts: 0, seen: {} });
+  let s = await state(page);
+  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 0, likes: 0, hearts: 0 });
+  // Instagram got the whole swipe: its down and its up (review 2026-12-09: swallowing them
+  // broke swiping between reels), and no cancel of ours.
+  expect(s.seen).toMatchObject({ pointerdown: 1, pointerup: 1 });
+  expect(s.seen.pointercancel).toBeUndefined();
 
   await page.mouse.move(AWAY.x, AWAY.y);
   await page.mouse.down();
   await page.evaluate(() => document.dispatchEvent(new Event('scroll'))); // the reels scroller moved
   await page.mouse.up();
   await ig.runFor(1000);
-  expect(await state(page)).toMatchObject({ paused: false, ui: 0, mutes: 0, seen: {} });
+  s = await state(page);
+  expect(s).toMatchObject({ paused: false, ui: 0, likes: 0, hearts: 0 });
+  expect(s.seen).toMatchObject({ pointerdown: 2, pointerup: 2 });
+  expect(s.seen.pointercancel).toBeUndefined();
 });
 
 test('a pause during a loading hold cancels the hold cleanly; resuming plays without a new full hold', async ({ ig, page }) => {

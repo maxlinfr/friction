@@ -1737,19 +1737,18 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   //   Double tap = a heart pops and the reel's own Like button is pressed, never Unlike; never a
   //     pause or a sound toggle. Further taps right after (a triple tap) only pop more hearts.
   //   Taps on real controls (dtReelAt) = untouched and instant.
-  // Instagram's web Reels toggle mute on a tap, and on the phone they do it on pointer / touch
-  // events, before any click. So Instagram must not see taps on the video area at all. In the
-  // capture phase on window (the first listener there is), for targets dtReelAt accepts:
-  //   - pointerdown / pointerup / pointercancel, touchstart / touchend / touchcancel, mousedown /
-  //     mouseup, click, dblclick: swallowed (stopImmediatePropagation). They are what a tap is
-  //     made of, and on the video Instagram uses them only for its tap action (mute). Never
-  //     preventDefault on them, except click / dblclick (nothing native to lose there): the Reels
-  //     scroller is a native scroll view (sticky swipes move it with scrollTo), so swiping between
-  //     reels is the browser's, not Instagram's JS, and must keep working. Touch / pointer
-  //     listeners are passive, so a swipe never waits for us.
-  //   - pointermove / touchmove / mousemove: passed. Without a down Instagram has no gesture to
-  //     follow, and a move handler is where a JS-driven swipe would live: never touch it.
-  //   - our own synthetic events (the sound button's) are untrusted: always passed.
+  // Instagram's web Reels toggle mute on a tap, on pointer / touch events before any click. So
+  // Instagram must not get the end of a tap on the video area, but it must get every swipe whole.
+  // In the capture phase on window (the first listener there is), for targets dtReelAt accepts:
+  //   - pointerdown / touchstart and all moves: always passed (Instagram's swiping needs them).
+  //   - pointerup / touchend: passed for a swipe. For a tap, swallowed (stopImmediatePropagation),
+  //     and Instagram gets a synthetic pointercancel + touchcancel instead (tapCancelFor).
+  //   - pointercancel / touchcancel: passed.
+  //   - mousedown / mouseup / click / dblclick (compat events, after a tap only): swallowed, and
+  //     preventDefault on click / dblclick.
+  //   - never preventDefault on a pointer / touch event: those listeners are passive, so a swipe
+  //     never waits for us. Our overlay's buttons (not Instagram's) swallow everything.
+  //   - our own synthetic events (the sound button's, the cancels) are untrusted: always passed.
   // A tap = pointerup within TAP_MOVE px and TAP_TIME ms of its pointerdown, one finger, with no
   // scroll of the reel in between. Anything else is a swipe and does nothing.
   // Like button structure (owner's phone): the reel's UI is [id^="clipsoverlay"], its Like button
@@ -2122,66 +2121,134 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     const reel = dtReelAt(pt.x, pt.y, t);
     return reel ? { kind: 'reel', reel } : null;
   }
+  // Instagram sees every down / move / up of a swipe (its Reels swiping needs them: hiding the
+  // downs and ups broke swiping, 2026-12-09). Only once a gesture is decided to be a tap are its
+  // remaining events (up, touchend, the compat mouse events and click) kept from Instagram, and
+  // Instagram is told the gesture was cancelled (synthetic pointercancel / touchcancel on the
+  // same target), so nothing it started on the down (a long press, a tap) carries on.
+  const tapIsOurs = (w) => !!w && w.kind !== 'reel'; // our overlay's buttons: never Instagram's
+  function tapCancelFor(g) {
+    const tg = g.target;
+    if (!tg || !tg.isConnected) return;
+    try {
+      const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+      tg.dispatchEvent(new PE('pointercancel', { bubbles: true, cancelable: false, composed: true, view: window,
+        pointerId: g.id, pointerType: 'touch', isPrimary: true, clientX: g.x, clientY: g.y }));
+    } catch (_) {}
+    try {
+      if (typeof TouchEvent !== 'function') return;
+      let list = [];
+      try { if (typeof Touch === 'function') list = [new Touch({ identifier: g.touchId || 0, target: tg, clientX: g.x, clientY: g.y })]; } catch (_) {}
+      tg.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true, cancelable: false, composed: true, view: window,
+        touches: [], targetTouches: [], changedTouches: list }));
+    } catch (_) {}
+  }
+  // Decides once whether the gesture was a tap, and acts on it. Later events of it ask again.
+  function tapDecide(g, x, y) {
+    if (g.done) return g.tap;
+    g.done = true;
+    g.tap = !g.moved && !g.scrolled && now() - g.at <= TAP_TIME && Math.hypot(x - g.x, y - g.y) <= TAP_MOVE;
+    if (!g.tap) return false;
+    try {
+      if (g.kind === 'reel') {
+        tapCancelFor(g);
+        const v = g.reel.video;
+        if (v && !!v.muted !== g.muted0 && !tapMuteLogged) {
+          tapMuteLogged = true;
+          log('tap: Instagram changed the sound on touch-down');
+        }
+        onReelTap(g);
+        return true;
+      }
+      const box = g.ui.closest('[data-fr-tapui="box"]');
+      const el = box && box.__frVideo;
+      if (!el || !el.__frUP) return true;
+      if (g.kind === 'sound') { tapSound(el); return true; }
+      if (dtPending) { clearTimeout(dtPending.timer); dtPending = null; }
+      dtBurst = now() + TAP.window; // a second tap right after (a double tap there) likes, never re-pauses
+      userResume(el); // the play symbol
+    } catch (_) {}
+    return true;
+  }
+  let tapMuteLogged = false;
   addEventListener('pointerdown', (e) => {
     try {
       if (!e.isTrusted || !tapOn()) return;
-      const w = tapWhat(e);
-      if (!w) return;
-      e.stopImmediatePropagation();
       if (!e.isPrimary) { if (tapG) tapG.moved = true; return; } // a second finger: not a tap
+      const w = tapWhat(e);
+      if (!w) { tapG = null; return; }
+      if (tapIsOurs(w)) e.stopImmediatePropagation();
       if (!dtArmed) { dtArmed = true; log('tap: armed (pointer events)'); }
-      tapG = Object.assign(w, { id: e.pointerId, x: e.clientX, y: e.clientY, at: now(), target: e.target, moved: false, scrolled: false });
+      const v = w.reel && w.reel.video;
+      tapG = Object.assign(w, { id: e.pointerId, x: e.clientX, y: e.clientY, at: now(), target: e.target,
+        moved: false, scrolled: false, done: false, tap: false, muted0: !!(v && v.muted) });
     } catch (_) {}
   }, { capture: true, passive: true });
   addEventListener('pointermove', (e) => { // passed through, only watched
     try {
       const g = tapG;
-      if (g && e.pointerId === g.id && Math.hypot(e.clientX - g.x, e.clientY - g.y) > TAP_MOVE) g.moved = true;
+      if (g && !g.done && e.pointerId === g.id && Math.hypot(e.clientX - g.x, e.clientY - g.y) > TAP_MOVE) g.moved = true;
     } catch (_) {}
   }, { capture: true, passive: true });
   // A scroll of anything holding the tapped element (the Reels scroller, the page) makes it a swipe.
   document.addEventListener('scroll', (e) => {
     try {
       const g = tapG, s = e.target;
-      if (g && s && typeof s.contains === 'function' && s.contains(g.target)) g.scrolled = true;
+      if (g && !g.done && s && typeof s.contains === 'function' && s.contains(g.target)) g.scrolled = true;
     } catch (_) {}
   }, { capture: true, passive: true });
   addEventListener('pointerup', (e) => {
     try {
       if (!e.isTrusted || !tapOn()) return;
       const g = tapG && e.pointerId === tapG.id ? tapG : null;
-      if (!g) { if (tapWhat(e)) e.stopImmediatePropagation(); return; }
-      tapG = null;
-      e.stopImmediatePropagation();
-      const tap = !g.moved && !g.scrolled && now() - g.at <= TAP_TIME &&
-        Math.hypot(e.clientX - g.x, e.clientY - g.y) <= TAP_MOVE;
-      if (!tap) return; // a swipe: nothing of ours
-      if (g.kind === 'reel') { onReelTap(g); return; }
-      const box = g.ui.closest('[data-fr-tapui="box"]');
-      const el = box && box.__frVideo;
-      if (!el || !el.__frUP) return;
-      if (g.kind === 'sound') { tapSound(el); return; }
-      if (dtPending) { clearTimeout(dtPending.timer); dtPending = null; }
-      dtBurst = now() + TAP.window; // a second tap right after (a double tap there) likes, never re-pauses
-      userResume(el); // the play symbol
+      if (!g) { if (tapIsOurs(tapWhat(e))) e.stopImmediatePropagation(); return; }
+      if (tapDecide(g, e.clientX, e.clientY) || tapIsOurs(g)) e.stopImmediatePropagation();
     } catch (_) {}
   }, { capture: true, passive: true });
-  addEventListener('pointercancel', (e) => { // the browser took the touch for a scroll
+  addEventListener('pointercancel', (e) => { // the browser took the touch for a scroll: Instagram's
     try {
       if (!e.isTrusted || !tapOn()) return;
-      if (tapG && e.pointerId === tapG.id) { tapG = null; e.stopImmediatePropagation(); return; }
-      if (tapWhat(e)) e.stopImmediatePropagation();
+      const g = tapG && e.pointerId === tapG.id ? tapG : null;
+      if (g && !g.done) { g.done = true; g.tap = false; }
+      if (g ? tapIsOurs(g) : tapIsOurs(tapWhat(e))) e.stopImmediatePropagation();
     } catch (_) {}
   }, { capture: true, passive: true });
-  for (const type of ['touchstart', 'touchend', 'touchcancel', 'mousedown', 'mouseup', 'click', 'dblclick']) {
-    const passive = type.startsWith('touch');
+  addEventListener('touchstart', (e) => {
+    try {
+      if (!e.isTrusted || !tapOn()) return;
+      const g = tapG, t = e.changedTouches && e.changedTouches[0];
+      if (g && !g.done && t) g.touchId = t.identifier;
+      if (e.touches && e.touches.length > 1 && g) g.moved = true;
+      if (g && !g.done ? tapIsOurs(g) : tapIsOurs(tapWhat(e))) e.stopImmediatePropagation();
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  addEventListener('touchend', (e) => {
+    try {
+      if (!e.isTrusted || !tapOn()) return;
+      const g = tapG;
+      if (!g) { if (tapIsOurs(tapWhat(e))) e.stopImmediatePropagation(); return; }
+      const pt = tapPoint(e);
+      if (tapDecide(g, pt.x, pt.y) || tapIsOurs(g)) e.stopImmediatePropagation();
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  addEventListener('touchcancel', (e) => {
+    try {
+      if (!e.isTrusted || !tapOn()) return;
+      const g = tapG;
+      if (g && !g.done) { g.done = true; g.tap = false; }
+      if (g && tapIsOurs(g)) e.stopImmediatePropagation();
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  // The compat mouse events and click come only after a tap on the phone (never after a swipe):
+  // on the video they are the tap's, so Instagram never gets them.
+  for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) {
     addEventListener(type, (e) => {
       try {
         if (!e.isTrusted || !tapOn() || !tapWhat(e)) return;
         e.stopImmediatePropagation();
         if (type === 'click' || type === 'dblclick') e.preventDefault();
       } catch (_) {}
-    }, { capture: true, passive });
+    }, { capture: true, passive: false });
   }
   // A reused <video> given the next reel's source: that one plays normally.
   document.addEventListener('loadstart', (e) => {
