@@ -269,6 +269,10 @@ struct BrowserView: UIViewRepresentable {
                 let clamped = min(max(decel, 0.95), 0.998)
                 webView?.scrollView.decelerationRate = UIScrollView.DecelerationRate(rawValue: CGFloat(clamped))
             case "report":
+                // Only the Instagram main frame may open the report sheet.
+                let host = message.frameInfo.request.url?.host?.lowercased() ?? ""
+                guard message.frameInfo.isMainFrame,
+                      host == "instagram.com" || host.hasSuffix(".instagram.com") else { return }
                 handleReport(dict)
             default:
                 break   // unknown types are ignored
