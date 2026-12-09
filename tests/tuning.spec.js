@@ -180,6 +180,47 @@ test.describe('tuning panel', () => {
     expect(JSON.stringify(L.atBottom)).not.toMatch(/__frt/);
   });
 
+  test('Layout lists text boxes (with what clips them) and the scroll position (report #3)', async ({ ig, page }) => {
+    await ig.open('/reels/', { config: TUNING });
+    await openPanel(ig, page); // its own inputs must not be listed
+    await page.evaluate(() => {
+      // Like the Reels comments sheet: the comment box sits below the bottom of a clipping box.
+      const sheet = document.createElement('div');
+      sheet.id = 'sheet';
+      sheet.style.cssText = 'position:fixed;left:0;right:0;top:400px;height:120px;overflow:hidden';
+      const inner = document.createElement('div');
+      const ta = document.createElement('textarea');
+      ta.id = 'comment';
+      ta.setAttribute('placeholder', 'Add a comment for this reel, a long placeholder text');
+      ta.setAttribute('aria-label', 'Add a comment');
+      ta.style.cssText = 'position:absolute;left:0;top:200px;width:300px;height:40px;box-sizing:border-box';
+      inner.appendChild(ta);
+      sheet.appendChild(inner);
+      const hidden = document.createElement('input');
+      hidden.type = 'hidden';
+      sheet.appendChild(hidden);
+      const ce = document.createElement('div');
+      ce.setAttribute('contenteditable', 'true');
+      ce.textContent = 'x';
+      document.body.appendChild(ce);
+      document.body.appendChild(sheet);
+    });
+    const L = await page.evaluate(() => window.__friction.layout());
+    expect(L.scroll).toEqual({ x: 0, y: 0, docH: expect.any(Number) });
+    expect(L.scroll.docH).toBeGreaterThanOrEqual(667);
+    expect(L.inputs.length).toBe(2); // the textarea and the contenteditable; not the hidden input or the panel's fields
+    const ta = L.inputs.find((i) => i.id === 'comment');
+    expect(ta.tag).toBe('textarea');
+    expect(ta.placeholder).toBe('Add a comment for this reel, a long plac');
+    expect(ta.aria).toBe('Add a comment');
+    expect(ta.inView).toBe(true); // 600..640: on screen, but below its clipping box (400..520)
+    expect(ta.rect).toEqual([0, 600, 300, 40]);
+    expect(ta.clippedBy).toMatchObject({ tag: 'div', id: 'sheet', up: 2, overflow: 'hidden hidden', rect: [0, 400, 375, 120] });
+    const ce = L.inputs.find((i) => i.tag === 'div');
+    expect(ce.clippedBy).toBeUndefined();
+    expect(L.inputs.some((i) => /__frt/.test(i.cls || ''))).toBe(false);
+  });
+
   // Report: contract with the app's report sheet (message { type: 'report', ... }).
   test('Report closes the panel, waits two frames, then posts one report to the app', async ({ ig, page }) => {
     await ig.open('/reels/', { config: TUNING, webkit: true });

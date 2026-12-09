@@ -1159,6 +1159,33 @@
             .map((b) => String(b.innerText || b.getAttribute('aria-label') || '').trim().slice(0, 30)),
         }));
     } catch (_) {}
+    try { // where the page is scrolled to, and how tall it is
+      const se = document.scrollingElement || document.documentElement;
+      out.scroll = { x: Math.round(scrollX), y: Math.round(scrollY), docH: se ? se.scrollHeight : null };
+    } catch (_) {}
+    try { // text boxes (report #3: the Reels comment box ends up below the screen), and what hides them
+      out.inputs = [...document.querySelectorAll('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')]
+        .filter((e) => !e.closest('[data-fr-tune]')).slice(0, 8).map((e) => {
+          const r = e.getBoundingClientRect();
+          const d = Object.assign(describe(e), {
+            placeholder: String(e.getAttribute('placeholder') || '').slice(0, 40) || undefined,
+            inView: r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth,
+          });
+          if (d.aria) d.aria = String(d.aria).slice(0, 40); // its aria-label
+          // The nearest ancestor that clips it or hides it.
+          let n = e.parentElement;
+          for (let i = 0; n && n !== document.documentElement && i < 12; i++, n = n.parentElement) {
+            const cs = getComputedStyle(n);
+            const clip = /hidden|clip|auto|scroll/.test(cs.overflowX + ' ' + cs.overflowY);
+            const hide = cs.opacity === '0' || cs.visibility === 'hidden' || cs.display === 'none';
+            if (!clip && !hide) continue;
+            d.clippedBy = Object.assign(describe(n), { up: i + 1, overflow: cs.overflowX + ' ' + cs.overflowY },
+              hide ? { opacity: cs.opacity, visibility: cs.visibility, display: cs.display } : {});
+            break;
+          }
+          return d;
+        });
+    } catch (_) {}
     return out;
   }
   window.__friction.layout = () => { try { return layoutProbe(); } catch (e) { return { error: e && e.message }; } };
@@ -2182,7 +2209,7 @@
   //     status: effectiveConfig() (what Copy gives), logs: [log lines, oldest first] (what Log
   //     gives), layout: layoutProbe() (what Layout gives), trimmed?: true }
   // Each part that throws becomes { error: message }; the report still goes. Over REPORT_MAX
-  // characters of JSON, layout.fixed / layout.dialogs are cut from the end, then logs from the
+  // characters of JSON, layout.fixed / .dialogs / .inputs are cut from the end, then logs from the
   // oldest, and trimmed: true is set.
   const REPORT_MAX = 200 * 1024;
   function buildReport() {
@@ -2196,7 +2223,7 @@
       if (big()) {
         r.trimmed = true;
         const L = r.layout || {};
-        for (const k of ['fixed', 'dialogs']) while (Array.isArray(L[k]) && L[k].length && big()) L[k].pop();
+        for (const k of ['fixed', 'dialogs', 'inputs']) while (Array.isArray(L[k]) && L[k].length && big()) L[k].pop();
         while (Array.isArray(r.logs) && r.logs.length && big()) r.logs.shift();
       }
     } catch (_) {}
