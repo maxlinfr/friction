@@ -180,6 +180,146 @@ test.describe('tuning panel', () => {
     expect(JSON.stringify(L.atBottom)).not.toMatch(/__frt/);
   });
 
+  // Report: contract with the app's report sheet (message { type: 'report', ... }).
+  test('Report closes the panel, waits two frames, then posts one report to the app', async ({ ig, page }) => {
+    await ig.open('/reels/', { config: TUNING, webkit: true });
+    await ig.play('v1');
+    // Note whether the panel was on screen at the moment each report reached the app.
+    await page.evaluate((sel) => {
+      const h = window.webkit.messageHandlers.friction, orig = h.postMessage;
+      window.__panelAtReport = [];
+      h.postMessage = (m) => {
+        if (m && m.type === 'report') window.__panelAtReport.push(!!document.querySelector(sel));
+        orig.call(h, m);
+      };
+    }, panelSel);
+    await openPanel(ig, page);
+    await page.click('[data-fr-tune="report"]');
+    expect(await page.locator(panelSel).count()).toBe(0); // closed at once
+    expect(await page.locator(btnSel).count()).toBe(1); // the tune button stays
+    expect(await ig.posted('report')).toEqual([]); // not before the frames
+    await ig.runFor(150);
+    const reports = await ig.posted('report');
+    expect(reports.length).toBe(1);
+    const r = reports[0];
+    expect(Object.keys(r).sort()).toEqual(['at', 'layout', 'logs', 'path', 'status', 'type']);
+    expect(new Date(r.at).toISOString()).toBe(r.at);
+    expect(r.path).toBe('/reels/');
+    expect(r.status.surface).toBe('reels');
+    expect(r.status.T).toEqual(await ig.T());
+    expect(r.status.engine).toBe('engine-test-1');
+    expect(Array.isArray(r.logs) && r.logs.every((l) => typeof l === 'string')).toBe(true);
+    expect(r.logs.join('\n')).toMatch(/hold #\d+ start/);
+    expect(r.logs.join('\n')).not.toMatch(/report:/); // its own line comes after it is built
+    expect(r.layout.vw).toBe(375);
+    expect(r.layout.vh).toBe(667);
+    expect(r.layout.path).toBe('/reels/');
+    expect(await page.evaluate(() => window.__panelAtReport)).toEqual([false]);
+    expect((await page.evaluate(() => window.__friction.logs())).filter((l) => /report: sent to the app$/.test(l)).length).toBe(1);
+    await ig.runFor(1000);
+    expect((await ig.posted('report')).length).toBe(1); // the timer fallback doesn't send it twice
+  });
+
+  test('Report path has no query string or hash', async ({ ig, page }) => {
+    await ig.open('/reel/C0ffee/?utm=x#y', { config: TUNING, webkit: true });
+    await openPanel(ig, page);
+    await page.click('[data-fr-tune="report"]');
+    await ig.runFor(150);
+    expect((await ig.posted('report'))[0].path).toBe('/reel/C0ffee/');
+  });
+
+  test('Report without the app copies the same report and logs the fallback', async ({ ig, page }) => {
+    await ig.open('/reels/', { config: TUNING });
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } },
+    }));
+    await openPanel(ig, page);
+    await page.click('[data-fr-tune="report"]');
+    await expect.poll(() => page.evaluate(() => window.__copied || null)).not.toBe(null);
+    const r = JSON.parse(await page.evaluate(() => window.__copied));
+    expect(r.type).toBe('report');
+    expect(r.path).toBe('/reels/');
+    expect(r.status.surface).toBe('reels');
+    expect(r.status.T).toEqual(await ig.T());
+    expect(Array.isArray(r.logs)).toBe(true);
+    expect(r.layout.vw).toBe(375);
+    expect(await page.locator('[data-fr-tune="msg"]').textContent()).toBe('Copied the report');
+    expect(await page.locator(panelSel).count()).toBe(1); // nothing to screenshot: the panel stays
+    expect((await page.evaluate(() => window.__friction.logs())).filter((l) => /report: no app, copied instead$/.test(l)).length).toBe(1);
+  });
+
+  test('Report still goes when the layout probe throws (layout: { error })', async ({ ig, page }) => {
+    await ig.open('/reels/', { config: TUNING, webkit: true });
+    await openPanel(ig, page);
+    // The probe reads the viewport meta outside its own per-section try blocks: make that throw.
+    await page.evaluate(() => {
+      const q = Document.prototype.querySelector;
+      document.querySelector = function (s) {
+        if (String(s).includes('viewport')) throw new Error('probe boom');
+        return q.call(this, s);
+      };
+    });
+    await page.click('[data-fr-tune="report"]');
+    await ig.runFor(150);
+    const reports = await ig.posted('report');
+    expect(reports.length).toBe(1);
+    expect(reports[0].layout).toEqual({ error: 'probe boom' });
+    expect(reports[0].status.surface).toBe('reels');
+    expect(reports[0].logs.length).toBeGreaterThan(0);
+  });
+
+  test('an oversized report is trimmed: layout lists first, then the oldest logs', async ({ ig, page }) => {
+    const MAX = 200 * 1024;
+    await ig.open('/reels/', { config: TUNING });
+    await ig.play('v1');
+    await ig.runUntilReleased('v1'); // a few more log lines
+    await page.evaluate(() => { // 30 fixed elements: the probe lists 20 of them
+      for (let i = 0; i < 30; i++) {
+        const d = document.createElement('div');
+        d.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px';
+        d.textContent = 'fixed ' + i + ' ' + 'x'.repeat(50);
+        document.body.appendChild(d);
+      }
+    });
+    // Grow the status part through CFG.engine (shown in status as engine) to force each stage.
+    const report = (pad) => page.evaluate((n) => {
+      window.__friction.cfg.engine = 'z'.repeat(n);
+      return window.__friction.tuning.report();
+    }, pad);
+    const r0 = await report(13);
+    expect(r0.trimmed).toBeUndefined();
+    expect(r0.layout.fixed.length).toBe(20);
+    expect(r0.logs.length).toBeGreaterThanOrEqual(4);
+    const S = JSON.stringify(r0).length, F = JSON.stringify(r0.layout.fixed).length;
+    const Lg = JSON.stringify(r0.logs).length;
+
+    // Over by half the fixed list: only fixed elements go, from the end; logs are untouched.
+    const r1 = await report(13 + MAX - S + Math.floor(F / 2));
+    expect(r1.trimmed).toBe(true);
+    expect(r1.layout.fixed.length).toBeGreaterThan(0);
+    expect(r1.layout.fixed.length).toBeLessThan(20);
+    expect(r1.layout.fixed).toEqual(r0.layout.fixed.slice(0, r1.layout.fixed.length));
+    expect(r1.logs).toEqual(r0.logs);
+    expect(JSON.stringify(r1).length).toBeLessThanOrEqual(MAX);
+
+    // Over by the fixed list plus half the logs: no fixed elements, the newest logs kept.
+    const r2 = await report(13 + MAX - S + F + Math.floor(Lg / 2));
+    expect(r2.trimmed).toBe(true);
+    expect(r2.layout.fixed).toEqual([]);
+    expect(r2.logs.length).toBeGreaterThan(0);
+    expect(r2.logs.length).toBeLessThan(r0.logs.length);
+    expect(r2.logs).toEqual(r0.logs.slice(-r2.logs.length));
+    expect(JSON.stringify(r2).length).toBeLessThanOrEqual(MAX);
+
+    // Too big even then: everything trimmable is gone, and it is still a report.
+    const r3 = await report(MAX + 10);
+    expect(r3.trimmed).toBe(true);
+    expect(r3.type).toBe('report');
+    expect(r3.layout.fixed).toEqual([]);
+    expect(r3.logs).toEqual([]);
+    expect(r3.status.surface).toBe('reels');
+  });
+
   test('copy falls back to a selectable text box when the clipboard is unavailable', async ({ ig, page }) => {
     await ig.open('/reels/', { config: TUNING });
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {

@@ -35,6 +35,13 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       if (h && typeof h.postMessage === 'function') h.postMessage(msg);
     } catch (_) {}
   };
+  // True inside the app (the "friction" handler exists); false on desktop / userscripts.
+  const hasApp = () => {
+    try {
+      const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.friction;
+      return !!(h && typeof h.postMessage === 'function');
+    } catch (_) { return false; }
+  };
 
   // ------------------------------------------------------ experiment mode
   // With experiment: true, each calendar day is randomly ON or OFF (50/50), fixed per
@@ -1821,8 +1828,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     '.__frt-panel input[type=number]{width:84px;height:44px;margin:0;font:16px -apple-system,system-ui,sans-serif;padding:0 6px;' +
       'border:1px solid rgba(127,127,127,.4);border-radius:8px;background:transparent;color:inherit;text-align:right}' +
     '.__frt-panel input[type=checkbox]{width:24px;height:24px;margin:0 10px}' +
-    '.__frt-actions{display:flex;gap:8px;padding:8px 12px;border-top:1px solid rgba(127,127,127,.25);flex:none}' +
-    '.__frt-actions button{flex:1}' +
+    '.__frt-actions{display:flex;flex-wrap:wrap;gap:8px;padding:8px 12px;border-top:1px solid rgba(127,127,127,.25);flex:none}' +
+    '.__frt-actions button{flex:1 0 auto}' +
     '.__frt-panel button.__frt-primary{background:#0a84ff;color:#fff}' +
     '.__frt-pre{font:11px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;' +
       'background:rgba(127,127,127,.12);border-radius:8px;padding:8px}' +
@@ -2027,6 +2034,23 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       btn('Copy', 'copy', () => copyOut(JSON.stringify(effectiveConfig(), null, 1), 'effective config'));
       btn('Log', 'copy-log', () => copyOut(RING.join('\n') || '(empty)', 'log'));
       btn('Layout', 'copy-layout', () => copyOut(JSON.stringify(layoutProbe()), 'layout'));
+      // Report: in the app, close the panel so the native screenshot shows the page, wait two
+      // frames for it to repaint, then hand the report to the app (it adds the screenshot and
+      // files it). Without the app there is no screenshot: copy the same report instead.
+      // The payload is built at send time, so the 'report: ...' line is logged after it and is
+      // never inside its own report.
+      btn('Report', 'report', () => {
+        if (!hasApp()) {
+          copyOut(JSON.stringify(buildReport(), null, 1), 'report');
+          log('report: no app, copied instead');
+          return;
+        }
+        closeTune();
+        afterTwoFrames(() => {
+          post(buildReport());
+          log('report: sent to the app');
+        });
+      });
 
       function refresh() {
         try {
@@ -2053,7 +2077,41 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     try { clearInterval(tuneTimer); if (tunePanel) tunePanel.remove(); } catch (_) {}
     tunePanel = null;
   }
-  window.__friction.tuning = { effective: effectiveConfig, open: openTune, close: closeTune };
+
+  // Bug report (tuning panel "Report"). Contract with the app (message handler "friction"):
+  //   { type: 'report', at: ISO time, path: location.pathname (no query / hash),
+  //     status: effectiveConfig() (what Copy gives), logs: [log lines, oldest first] (what Log
+  //     gives), layout: layoutProbe() (what Layout gives), trimmed?: true }
+  // Each part that throws becomes { error: message }; the report still goes. Over REPORT_MAX
+  // characters of JSON, layout.fixed / layout.dialogs are cut from the end, then logs from the
+  // oldest, and trimmed: true is set.
+  const REPORT_MAX = 200 * 1024;
+  function buildReport() {
+    const part = (fn) => { try { return fn(); } catch (e) { return { error: String((e && e.message) || e) }; } };
+    const r = {
+      type: 'report', at: part(() => new Date().toISOString()), path: part(() => location.pathname),
+      status: part(effectiveConfig), logs: part(() => RING.slice()), layout: part(layoutProbe),
+    };
+    try {
+      const big = () => JSON.stringify(r).length > REPORT_MAX;
+      if (big()) {
+        r.trimmed = true;
+        const L = r.layout || {};
+        for (const k of ['fixed', 'dialogs']) while (Array.isArray(L[k]) && L[k].length && big()) L[k].pop();
+        while (Array.isArray(r.logs) && r.logs.length && big()) r.logs.shift();
+      }
+    } catch (_) {}
+    return r;
+  }
+  // Two animation frames (rAF inside rAF), so a just-closed panel is off screen before the app
+  // takes its screenshot; a timer stands in if rAF never fires (e.g. a hidden page). Runs once.
+  function afterTwoFrames(fn) {
+    let done = false;
+    const go = () => { if (done) return; done = true; try { fn(); } catch (_) {} };
+    try { requestAnimationFrame(() => { try { requestAnimationFrame(go); } catch (_) { go(); } }); } catch (_) {}
+    setTimeout(go, 100);
+  }
+  window.__friction.tuning = { effective: effectiveConfig, open: openTune, close: closeTune, report: buildReport };
 
   log('friction loaded, intensity', M, 'condition', condition, 'session min', minutes().toFixed(1),
     'engine', CFG.engine || '-', 'app', CFG.app || '-');
