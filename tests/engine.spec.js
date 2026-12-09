@@ -9,18 +9,21 @@ const REELS_QUERY = 'PolarisClipsTabDesktopPaginationQuery';
 const LIKE = 'usePolarisLikeMediaLikeMutation';
 
 test.describe('video loading hold (Reels, default intensity)', () => {
-  test('a video stays hidden until friction releases it, then gets data-fr-ok', async ({ ig }) => {
+  // Owner decision 2026-12-09: on Reels the video is not hidden; its frozen frame under the loading
+  // overlay is the loading screen. It never advances before the hold releases it.
+  test('a Reels video stays visible but frozen under the overlay until released, then gets data-fr-ok', async ({ ig }) => {
     await ig.open('/reels/');
     const { videoStart } = await ig.T();
 
-    // Hidden from the first frame, before play() and before any timer has run.
-    expect(await ig.videoSurfaceAttr()).toBe(true);
-    expect(await ig.opacity('v1')).toBe('0');
+    expect(await ig.videoSurfaceAttr()).toBe(false);
+    expect(await ig.opacity('v1')).toBe('1');
     expect(await ig.released('v1')).toBe(false);
 
     await ig.play('v1');
     await ig.runFor(videoStart.floor - 50); // just short of the minimum hold
-    expect(await ig.opacity('v1')).toBe('0');
+    expect(await ig.opacity('v1')).toBe('1');
+    expect(await ig.overlays()).toHaveLength(1);
+    expect((await ig.video('v1')).playbackRate).toBe(0); // frozen: nothing advances
     expect(await ig.mediaPlays('v1')).toBe(0); // the browser hasn't been told to play yet
     expect(await ig.playState('v1')).toBe('pending');
 
@@ -32,8 +35,8 @@ test.describe('video loading hold (Reels, default intensity)', () => {
     expect(await ig.mediaPlays('v1')).toBe(1);
     expect((await ig.video('v1')).paused).toBe(false);
 
-    // The next (preloaded, never played) video is still hidden: no flash of the next reel.
-    expect(await ig.opacity('v2')).toBe('0');
+    // The next (preloaded, never played) video shows its frame but doesn't play.
+    expect((await ig.video('v2')).paused).toBe(true);
   });
 
   test('injected before <html> exists: videos are hidden as soon as <html> is inserted', async ({ ig, page }) => {
@@ -42,7 +45,8 @@ test.describe('video loading hold (Reels, default intensity)', () => {
     // must redo both when <html> is inserted. window.__early is recorded by an inline <script>
     // at the top of the fixture's <head>: mid-parse, before DOMContentLoaded and before any
     // engine timer (clock paused), so neither fallback (DCL, 1 s tick) can be what set them.
-    await ig.open('/reels/');
+    // The feed without tap-to-play: the one surface that still hides videos until released.
+    await ig.open('/', { config: { tuning: true }, tune: { effects: { feedTap: false } } });
     expect(await page.evaluate(() => window.__rootAtInject), 'precondition: no <html> at injection').toBe(false);
     expect(await page.evaluate(() => window.__early)).toEqual({ readyState: 'loading', surfaceAttr: true, hideCss: true });
   });
@@ -237,7 +241,8 @@ test.describe('OFF = no friction', () => {
   test('experiment mode, ON day (control: the OFF test above is not vacuous)', async ({ ig }) => {
     await ig.open('/reels/', { config: { intensity: 1, experiment: true }, experimentDay: 'on' });
     expect((await ig.status()).condition).toBe('on');
-    expect(await ig.opacity('v1')).toBe('0');
+    await ig.play('v1');
+    expect(await ig.overlays()).toHaveLength(1);
     await ig.fetchNamed(REELS_QUERY);
     await ig.fetchNamed(LIKE);
     await ig.expectHeld(REELS_QUERY, LIKE);
@@ -266,7 +271,7 @@ test.describe('never slowed', () => {
     expect(await ig.rootFilter()).toBe('');
   });
 
-  // path -> [videos hidden until released, load-more requests held]
+  // path -> [video loading hold, load-more requests held] (videos are never hidden on these)
   const SURFACES = {
     '/reels/': [true, true],
     '/reel/C0ffee123/': [true, true],
@@ -281,8 +286,8 @@ test.describe('never slowed', () => {
   for (const [path, [videoHeld, requestsHeld]] of Object.entries(SURFACES)) {
     test(`surface ${path}: video hold ${videoHeld ? 'on' : 'off'}, request hold ${requestsHeld ? 'on' : 'off'}`, async ({ ig }) => {
       await ig.open(path);
-      expect(await ig.videoSurfaceAttr()).toBe(videoHeld);
-      expect(await ig.opacity('v1')).toBe(videoHeld ? '0' : '1');
+      expect(await ig.videoSurfaceAttr()).toBe(false);
+      expect(await ig.opacity('v1')).toBe('1');
       await ig.play('v1');
       expect(await ig.overlays()).toHaveLength(videoHeld ? 1 : 0);
       await ig.fetchNamed(FEED_QUERY);
@@ -292,10 +297,10 @@ test.describe('never slowed', () => {
     });
   }
 
-  test('SPA navigation turns video hiding on and off with the route', async ({ ig, page }) => {
-    await ig.open('/direct/inbox/');
+  test('SPA navigation turns video hiding on and off with the route (feed without tap-to-play)', async ({ ig, page }) => {
+    await ig.open('/direct/inbox/', { config: { tuning: true }, tune: { effects: { feedTap: false } } });
     expect(await ig.opacity('v2')).toBe('1');
-    await page.evaluate(() => history.pushState(null, '', '/reels/'));
+    await page.evaluate(() => history.pushState(null, '', '/'));
     expect(await ig.videoSurfaceAttr()).toBe(true);
     expect(await ig.opacity('v2')).toBe('0');
     await page.evaluate(() => history.pushState(null, '', '/direct/t/1/'));

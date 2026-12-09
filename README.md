@@ -7,7 +7,7 @@ Friction only applies on **Reels, Explore and the home feed**. DMs, profiles and
 
 | Mechanic | What the user feels | Fresh session → 30 min in |
 |---|---|---|
-| Loading screen | video hidden, tinted layer + spinner, buttons still visible | ~1.2 s (0.7 s min) → ~3 s |
+| Loading screen | frozen first frame, tinted layer + spinner, buttons still visible | ~1.2 s (0.7 s min) → ~3 s |
 | Mid-video buffering | frame freezes with spinner, then continues | ~1 s every ~29 s → ~2.5 s every ~8 s |
 | Slow "load more" | feed runs out for a beat, like bad wifi | ~1 s → ~2.5 s |
 | Late audio | sound kicks in ~0.5 s after video (35% of reels) | random |
@@ -41,7 +41,7 @@ npm run check:userscripts      # fails if the userscripts are out of date
 
 The tests (`tests/`) load `friction.js` into WebKit on a local page that fakes instagram.com
 (`/reels/`, `/`, `/explore/`, `/direct/...`) with `<video>` elements and fetch/XHR requests. They use a
-fake clock, so delays don't take real time. They check that videos stay hidden until released, that
+fake clock, so delays don't take real time. They check that videos don't play until released, that
 the loading overlay comes and goes, that feed requests are held and likes/comments/follows are not,
 that OFF days have no friction, that DMs/profiles/posts/settings are never slowed, and that nothing
 throws. Windows WebKit can't play video, so a small shim stands in for `play()`/`pause()`; real

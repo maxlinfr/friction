@@ -74,8 +74,9 @@ DESIGN.md                          design + feel principles (agents check agains
 - Delays: `d = base · M · (1 + ALPHA·t) · ε`, ε lognormal with mean 1; `t` = minutes on friction
   surfaces this session. All tunables are in the `T` object; `ALPHA = 0.05`, `SIGMA = 0.4`.
 - Surfaces: `surface()` → 'reels' | 'explore' | 'feed' | null. Video friction only on reels + feed.
-- Videos are hidden by CSS (`html[data-fr-v] video:not([data-fr-ok])`) until friction releases them;
-  this prevents the next reel flashing before its loading hold.
+- On Reels a held video stays visible but frozen (real play() at playbackRate 0) under the loading
+  overlay; it never advances before release. Only the feed without tap-to-play still hides videos
+  by CSS (`html[data-fr-v] video:not([data-fr-ok])`) until released.
 - Mid-video buffering uses `playbackRate = 0` (no 'pause' event → Instagram shows no paused UI).
 - Experiment mode (`experiment: true`): each day is ON/OFF via FNV hash of `id|date`; sessions logged
   to localStorage `__fr_log`; stats panel at `instagram.com/#friction`. analysis/summarize.py
@@ -93,7 +94,7 @@ Done when all of these work and are documented in README.md:
 - [x] `scripts/build-userscripts.mjs` regenerates `testing/*.user.js` from friction.js + headers.
 - [x] Playwright **WebKit** tests (`tests/`) run the engine against a local fixture page that fakes
       Instagram (a `/reels/` path, `<video>` elements, an XHR with an `x-fb-friendly-name` header).
-      Cover: video hidden until released, loading overlay shown then removed, feed request delayed,
+      Cover: video not playing until released, loading overlay shown then removed, feed request delayed,
       like-mutation request NOT delayed, OFF day = no friction, no errors thrown.
 - [x] CI runs those tests too.
 

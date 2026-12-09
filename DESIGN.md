@@ -15,8 +15,11 @@ them. Changing one is a conversation with the owner, not an implementation detai
 5. **Fade, never snap.** Visual changes transition (colour returns over 2 s when you leave a surface).
 6. **Never touch what matters.** DMs, profiles, posting, stories you open on purpose, settings and
    login: zero friction, always. A mutation request (like, comment, follow) is never delayed.
-7. **No flash of the next reel.** On Reels, a video stays hidden until friction releases it. On the
-   feed, a video shows its thumbnail and waits for a tap (see "Decided 2026-12-01" below).
+7. **Loading comes first, never mid-play.** A reel never plays, even for a moment, before its
+   loading hold. On Reels the video stays visible: its frozen first frame under our loading overlay
+   is the loading screen (owner decision 2026-12-09; hiding it showed Instagram's thumbnail and then
+   a blank). When the hold ends, the video plays at once: the real loading happened behind the
+   overlay. On the feed, a video shows its thumbnail and waits for a tap (see "Decided 2026-12-01").
 
 ## Prospective: friction redesign (agreed direction, not implemented)
 The current engine still uses the time-based ramp above. This is where it's heading. The numbers

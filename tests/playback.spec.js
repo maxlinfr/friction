@@ -106,7 +106,7 @@ test.describe('video start: release always ends in a playing, visible video', ()
       v.src = '/__fixture/media/3.wav';
       return window.fx.play('v1');
     });
-    expect(await ig.opacity('v1')).toBe('0');
+    expect((await ig.video('v1')).playbackRate).toBe(0); // the new reel is frozen under the overlay
     expect(await ig.overlays()).toHaveLength(1);
     await ig.runUntilReleased('v1');
     await expect.poll(() => call(page, c)).toBe('resolved');
@@ -179,7 +179,7 @@ test.describe('loading hold absorbs the real loading (max(fake, real), never fak
     expect(await ig.mediaPlays('v1')).toBe(1);
   });
 
-  test('not ready when the fake hold ends: the spinner stays, hidden and frozen, until canplay', async ({ ig, page }) => {
+  test('not ready when the fake hold ends: the spinner stays over the frozen video until canplay', async ({ ig, page }) => {
     await ig.open('/reels/', SMALL);
     const { loadingTint } = await ig.T();
     await countPauseEvents(page, 'v1');
@@ -196,7 +196,6 @@ test.describe('loading hold absorbs the real loading (max(fake, real), never fak
 
     await ig.runFor(d + 100); // the fake hold is over, the video still has no data
     expect(await ig.released('v1')).toBe(false);
-    expect(await ig.opacity('v1')).toBe('0');
     expect(await ig.overlays()).toEqual([{ background: `rgba(0, 0, 0, ${loadingTint})`, display: 'flex' }]);
     expect(await ig.video('v1')).toEqual({ paused: false, playbackRate: 0 }); // not advancing
     expect(await ig.mediaPlays('v1')).toBe(0);

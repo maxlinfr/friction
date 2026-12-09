@@ -230,7 +230,7 @@ test.describe('feed: tap to play', () => {
     expect(await ig.overlays()).toEqual([]);
     await ig.runFor(6000);
     expect(await ig.mediaPlays('v1')).toBe(0);
-    expect(await ig.opacity('v1')).toBe('0'); // still hidden until Instagram plays it
+    expect((await ig.video('v1')).paused).toBe(true); // not played until Instagram plays it
   });
 
   test('buffering stalls still happen on the feed once a tapped video plays', async ({ ig, page }) => {

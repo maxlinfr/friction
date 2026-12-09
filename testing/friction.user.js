@@ -368,8 +368,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     if (cssReady) return;
     const st = document.createElement('style');
     st.textContent = '@keyframes __frspin{to{transform:rotate(360deg)}}' +
-      // On Reels/feed, a video stays invisible until friction releases it. That stops
-      // the preloaded next reel from flashing on screen before its loading hold begins.
+      // Feed without tap-to-play: a video stays invisible until friction releases it. (Reels: the
+      // video stays visible; its frozen first frame under the loading overlay is the loading
+      // screen, owner decision 2026-12-09. Hiding it showed Instagram's thumbnail, then a blank.)
       'html[data-fr-v] video:not([data-fr-ok]){opacity:0 !important}' +
       // The "Use the app" bar above the tab bar (see hideAppBanner).
       '[data-fr-nagbar]{display:none !important}' +
@@ -380,13 +381,14 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   }
   try { ensureCss(); } catch (_) { document.addEventListener('DOMContentLoaded', () => { try { ensureCss(); } catch (_) {} }); }
 
-  // Keep <html data-fr-v> in sync with whether we're on a video surface. On the feed with
-  // tap-to-play, videos stay visible (their thumbnail is the "tap me"), so no hiding there.
+  // Keep <html data-fr-v> in sync: only on the feed without tap-to-play are videos hidden until
+  // released. With tap-to-play the thumbnail is the "tap me"; on Reels the frozen frame under the
+  // overlay is the loading screen.
   function syncSurfaceAttr() {
     try {
       const s = surface();
       document.documentElement.toggleAttribute('data-fr-v',
-        ACTIVE && (s === 'reels' || (s === 'feed' && !EFFECTS.feedTap)));
+        ACTIVE && s === 'feed' && !EFFECTS.feedTap);
     } catch (_) {}
     syncDock();
     syncGap();
@@ -1198,6 +1200,16 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
               hide ? { opacity: cs.opacity, visibility: cs.visibility, display: cs.display } : {});
             break;
           }
+          // What is actually on top at its centre (report #5: in the page but not seen), and its
+          // own look (a text colour equal to its background, or opacity 0, would hide it too).
+          try {
+            const top = d.inView && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (top && top !== e && !e.contains(top)) d.coveredBy = Object.assign(describe(top), { z: getComputedStyle(top).zIndex });
+            else if (top) d.onTop = true;
+            const cs = getComputedStyle(e);
+            d.look = { color: cs.color, bg: cs.backgroundColor, opacity: cs.opacity, visibility: cs.visibility,
+              transform: cs.transform === 'none' ? undefined : cs.transform };
+          } catch (_) {}
           return d;
         });
     } catch (_) {}
@@ -1263,7 +1275,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // so the owner saw a frozen first frame for a few more seconds (fake wait + real wait). Now
   // the real play() starts with the hold, at playbackRate 0: data buffers, nothing advances, no
   // sound, and no 'pause' event ever fires (DESIGN.md principle 2; never pause() for this). The
-  // video stays hidden (CSS) under the loading overlay. When the fake hold ends, a video that
+  // video shows its frozen frame under the loading overlay (Reels). When the fake hold ends, a video that
   // can play is released at once; otherwise the same overlay simply stays until it can (or
   // REAL_LOAD_CAP_MS later, so nothing can hang). Net wait = max(fake, real), never the sum.
   // Safety net (can't be verified off the phone): if a capped wait ends with no data at all
