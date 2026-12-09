@@ -1,15 +1,19 @@
-// Double-tap to like on Reels (lead decision 2026-12-02): a tap on the video is held for the
-// double-tap window; alone, it is replayed so Instagram toggles mute as usual; with a second tap,
-// both are swallowed, a heart pops and the reel's Like button is pressed (never Unlike).
+// Reels taps like the app (owner decision 2026-12-09; double-tap-to-like since 2026-12-02):
+// a single tap on the video pauses / resumes (after the double-tap window), with our own paused
+// overlay (play symbol + sound button); a double tap likes (heart, never unlike, never a comment)
+// and never pauses or toggles sound. Instagram never sees taps on the video area: its tap layer
+// toggles mute on pointerup, like on the phone. Taps on real controls reach Instagram at once.
 // Styling, not friction: every day and intensity; switch "doubleTap" in the tuning panel.
 import { test, expect } from './helpers.js';
 
 const WINDOW = 260; // TAP.window in friction.js
+const NO_FRICTION = { config: { intensity: 0 } }; // most tests: no loading holds in the way
 
 // A reel built like Instagram's on the owner's phone: the video, and over it the reel UI
 // ([id^="clipsoverlay"]) holding an unlabelled role=button tap layer (mute toggle, with the
 // mute icon inside it), the Like button, the author link and a labelled "More" button.
 // Instagram's handlers sit on the document in the bubble phase, like React's root listener.
+// The tap layer toggles mute on pointerup (as on the phone) and counts every event it gets.
 const buildReel = (liked = false) => {
   for (const id of ['v2', 'clip3']) document.getElementById(id).remove();
   const SVG = 'http://www.w3.org/2000/svg';
@@ -42,7 +46,17 @@ const buildReel = (liked = false) => {
   a.href = '/someone/';
   a.textContent = 'someone';
   a.style.cssText = 'position:absolute;left:8px;bottom:10px';
-  window.ig = { mutes: 0, likes: 0, more: 0, author: 0, lastMute: null };
+  window.ig = { mutes: 0, likes: 0, more: 0, author: 0, lastMute: null, noMute: false, seen: {} };
+  const onTapLayer = (e) => e.target instanceof Element && !!e.target.closest('#taplayer');
+  for (const type of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click', 'dblclick']) {
+    document.addEventListener(type, (e) => { if (onTapLayer(e)) window.ig.seen[type] = (window.ig.seen[type] || 0) + 1; });
+  }
+  document.addEventListener('pointerup', (e) => {
+    if (!onTapLayer(e) || window.ig.noMute) return;
+    window.ig.mutes++;
+    window.ig.lastMute = { x: e.clientX, y: e.clientY, trusted: e.isTrusted };
+    v.muted = !v.muted;
+  });
   document.addEventListener('click', (e) => {
     const t = e.target instanceof Element ? e.target : null;
     if (!t) return;
@@ -52,55 +66,137 @@ const buildReel = (liked = false) => {
       s.setAttribute('aria-label', s.getAttribute('aria-label') === 'Like' ? 'Unlike' : 'Like');
     } else if (t.closest('#more')) window.ig.more++;
     else if (t.closest('#author')) { e.preventDefault(); window.ig.author++; }
-    else if (t.closest('#taplayer')) {
-      window.ig.mutes++;
-      window.ig.lastMute = { x: e.clientX, y: e.clientY, trusted: e.isTrusted };
-      v.muted = !v.muted;
-    }
   });
 };
 const state = (page) => page.evaluate(() => Object.assign({}, window.ig, {
   label: document.querySelector('#like svg') && document.querySelector('#like svg').getAttribute('aria-label'),
   hearts: document.querySelectorAll('[data-fr-heart]').length,
+  paused: document.getElementById('v1').paused,
+  muted: document.getElementById('v1').muted,
+  ui: document.querySelectorAll('[data-fr-tapui="box"]').length,
 }));
 const centre = (page, sel) => page.evaluate((sel) => {
   const r = document.querySelector(sel).getBoundingClientRect();
   return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 }, sel);
+const rect = (page, sel) => page.evaluate((sel) => {
+  const e = document.querySelector(sel);
+  if (!e) return null;
+  const r = e.getBoundingClientRect();
+  return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+}, sel);
 const logs = async (page) => (await page.evaluate(() => window.__friction.logs())).join('\n');
-async function tapVideo(page, n = 1) {
-  const p = await centre(page, '#reel');
+const call = (page, i) => page.evaluate((i) => window.fx.callState(i), i);
+const AWAY = { x: 60, y: 240 }; // on the video, clear of our overlay's buttons and Instagram's controls
+async function tapVideo(page, n = 1, at) {
+  const p = at || await centre(page, '#reel');
   for (let i = 0; i < n; i++) await page.mouse.click(p.x, p.y);
   return p;
 }
+const tapSel = async (page, sel) => { const p = await centre(page, sel); await page.mouse.click(p.x, p.y); };
+/** A playing reel: no friction, Instagram's play() resolved. */
+async function playingReel(ig, page, opts = NO_FRICTION, liked = false) {
+  await ig.open('/reels/', opts);
+  await page.evaluate(buildReel, liked);
+  const c = await ig.play('v1');
+  await expect.poll(() => call(page, c)).toBe('resolved');
+}
+async function pauseByTap(ig, page) {
+  await tapVideo(page, 1, AWAY);
+  await ig.runFor(WINDOW + 20);
+  expect((await state(page)).paused).toBe(true);
+}
 
-test('single tap on a reel: held for the double-tap window, then Instagram\'s mute toggle runs once', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
-  const p = await tapVideo(page);
-  expect((await state(page)).mutes).toBe(0);
+test('single tap: paused after the double-tap window, our overlay shown, Instagram saw nothing', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await tapVideo(page, 1, AWAY);
+  expect((await state(page)).paused).toBe(false);
   await ig.runFor(WINDOW - 20);
-  expect((await state(page)).mutes).toBe(0);
+  expect((await state(page)).paused).toBe(false); // waits for a possible second tap
   await ig.runFor(40);
   const s = await state(page);
-  expect(s.mutes).toBe(1);
-  expect(s.lastMute).toEqual({ x: p.x, y: p.y, trusted: false }); // the replay, at the tap point
+  expect(s.paused).toBe(true);
+  expect(s.ui).toBe(1);
+  expect(s.mutes).toBe(0);
+  expect(s.seen).toEqual({}); // no pointer / mouse / click event reached Instagram's tap layer
   expect(s.likes).toBe(0);
   expect(s.hearts).toBe(0);
-  expect(await page.evaluate(() => document.getElementById('v1').muted)).toBe(false);
+  // Over the video's box; play symbol centred, sound button 16 px above it; only they take taps.
+  const box = await rect(page, '[data-fr-tapui="box"]');
+  expect(box).toEqual(await rect(page, '#v1'));
+  const play = await rect(page, '[data-fr-tapui="play"]');
+  const snd = await rect(page, '[data-fr-tapui="sound"]');
+  expect(play.w).toBe(72);
+  expect(Math.abs(play.x + play.w / 2 - (box.x + box.w / 2))).toBeLessThanOrEqual(1);
+  expect(Math.abs(play.y + play.h / 2 - (box.y + box.h / 2))).toBeLessThanOrEqual(1);
+  expect(snd.w).toBe(44);
+  expect(play.y - (snd.y + snd.h)).toBe(16);
+  expect(Math.abs(snd.x + snd.w / 2 - (play.x + play.w / 2))).toBeLessThanOrEqual(1);
+  const css = await page.evaluate(() => {
+    const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    return { z: cs('[data-fr-tapui="box"]').zIndex, box: cs('[data-fr-tapui="box"]').pointerEvents,
+      play: cs('[data-fr-tapui="play"]').pointerEvents, snd: cs('[data-fr-tapui="sound"]').pointerEvents,
+      muted: document.querySelector('[data-fr-tapui="sound"]').getAttribute('data-fr-muted') };
+  });
+  expect(css).toEqual({ z: '2147483644', box: 'none', play: 'auto', snd: 'auto', muted: '1' });
+  expect(await logs(page)).toMatch(/tap: paused/);
+  // Nothing else happens later (no replayed tap, no mute).
   await ig.runFor(2000);
-  expect((await state(page)).mutes).toBe(1);
-  const l = await logs(page);
-  expect(l).toMatch(/double tap: armed on click/);
-  expect(l).toMatch(/double tap: single tap replayed/);
+  expect(await state(page)).toMatchObject({ paused: true, mutes: 0, ui: 1, seen: {} });
 });
 
-test('double tap: no mute toggle, Like pressed once, a heart pops at the tap point and goes away', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
+test('tap again on the video resumes (after the window); a tap on the play symbol resumes at once', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await pauseByTap(ig, page);
+  await tapVideo(page, 1, AWAY);
+  await ig.runFor(WINDOW + 20);
+  let s = await state(page);
+  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 0, seen: {} });
+  expect(await logs(page)).toMatch(/tap: resumed/);
+
+  await pauseByTap(ig, page);
+  await tapSel(page, '[data-fr-tapui="play"]');
+  s = await state(page); // no clock advance
+  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 0, seen: {} });
+});
+
+test('sound button: toggles sound through Instagram\'s own mute, once per tap, and stays paused', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await pauseByTap(ig, page);
+  expect((await state(page)).muted).toBe(true);
+  await tapSel(page, '[data-fr-tapui="sound"]');
+  let s = await state(page);
+  expect(s.mutes).toBe(1); // Instagram's handler, from our synthetic sequence
+  expect(s.lastMute.trusted).toBe(false);
+  expect(s.muted).toBe(false);
+  await ig.runFor(150);
+  s = await state(page);
+  expect(s).toMatchObject({ mutes: 1, muted: false, paused: true, ui: 1 });
+  expect(await page.evaluate(() => document.querySelector('[data-fr-tapui="sound"]').getAttribute('data-fr-muted'))).toBe('0');
+  expect(await logs(page)).toMatch(/tap: sound on via Instagram/);
+  await tapSel(page, '[data-fr-tapui="sound"]');
+  await ig.runFor(WINDOW + 150);
+  s = await state(page);
+  expect(s).toMatchObject({ mutes: 2, muted: true, paused: true, ui: 1 });
+  expect(await logs(page)).toMatch(/tap: sound off via Instagram/);
+});
+
+test('sound button: Instagram doesn\'t react -> the video\'s own muted is toggled (fallback, logged)', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await pauseByTap(ig, page);
+  await page.evaluate(() => { window.ig.noMute = true; });
+  await tapSel(page, '[data-fr-tapui="sound"]');
+  expect((await state(page)).muted).toBe(true);
+  await ig.runFor(150);
+  const s = await state(page);
+  expect(s).toMatchObject({ mutes: 0, muted: false, paused: true });
+  expect(await logs(page)).toMatch(/tap: sound on via the video \(fallback\)/);
+});
+
+test('double tap: liked once, a heart pops at the tap point; never paused, mute never toggled', async ({ ig, page }) => {
+  await playingReel(ig, page);
   const p = await tapVideo(page, 2);
   let s = await state(page);
-  expect(s.mutes).toBe(0);
   expect(s.likes).toBe(1);
   expect(s.label).toBe('Unlike');
   expect(s.hearts).toBe(1);
@@ -117,96 +213,142 @@ test('double tap: no mute toggle, Like pressed once, a heart pops at the tap poi
   expect(Math.abs(heart.cy - p.y)).toBeLessThanOrEqual(30);
   await ig.runFor(1000);
   s = await state(page);
-  expect(s.mutes).toBe(0);
-  expect(s.likes).toBe(1);
-  expect(s.hearts).toBe(0);
+  expect(s).toMatchObject({ likes: 1, hearts: 0, paused: false, ui: 0, mutes: 0, seen: {} });
   expect(await logs(page)).toMatch(/double tap: liked/);
 });
 
-test('triple tap / the browser\'s dblclick: more hearts, still one like, never unliked', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
-  await page.evaluate(() => {
-    window.ig.dbl = 0;
-    document.addEventListener('dblclick', () => { window.ig.dbl++; });
-  });
+test('triple tap / the browser\'s dblclick: more hearts, still one like, never unliked, never paused', async ({ ig, page }) => {
+  await playingReel(ig, page);
   const p = await centre(page, '#reel');
   await page.mouse.dblclick(p.x, p.y);
   await page.mouse.click(p.x, p.y);
   const s = await state(page);
-  expect(s.mutes).toBe(0);
   expect(s.likes).toBe(1);
   expect(s.label).toBe('Unlike');
   expect(s.hearts).toBe(2);
-  expect(s.dbl).toBe(0); // swallowed: Instagram never sees a dblclick after our double tap
+  expect(s.seen).toEqual({}); // incl. dblclick: Instagram never sees one
   await ig.runFor(1000);
-  expect((await state(page)).mutes).toBe(0);
+  expect(await state(page)).toMatchObject({ mutes: 0, paused: false, ui: 0 });
 });
 
 test('double tap on an already-liked reel: not unliked, heart still shown', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel, true);
+  await playingReel(ig, page, NO_FRICTION, true);
   await tapVideo(page, 2);
   const s = await state(page);
   expect(s.likes).toBe(0);
   expect(s.label).toBe('Unlike');
   expect(s.hearts).toBe(1);
-  expect(s.mutes).toBe(0);
   await ig.runFor(1000);
-  expect((await state(page)).mutes).toBe(0);
+  expect(await state(page)).toMatchObject({ mutes: 0, paused: false });
   expect(await logs(page)).toMatch(/double tap: already liked/);
 });
 
 test('taps on real controls (Like, a link, a labelled button) reach Instagram at once', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
-  for (const sel of ['#like', '#author', '#more']) {
-    const p = await centre(page, sel);
-    await page.mouse.click(p.x, p.y);
-  }
+  await playingReel(ig, page);
+  for (const sel of ['#like', '#author', '#more']) await tapSel(page, sel);
   const s = await state(page); // no clock advance: nothing was held
-  expect(s).toMatchObject({ likes: 1, author: 1, more: 1, mutes: 0, hearts: 0, label: 'Unlike' });
+  expect(s).toMatchObject({ likes: 1, author: 1, more: 1, mutes: 0, hearts: 0, label: 'Unlike', paused: false });
   // Tapping the Like button twice quickly is Instagram's own like / unlike, untouched.
-  const p = await centre(page, '#like');
-  await page.mouse.click(p.x, p.y);
+  await tapSel(page, '#like');
   expect((await state(page)).likes).toBe(2);
   await ig.runFor(1000);
-  expect((await state(page)).mutes).toBe(0);
+  expect(await state(page)).toMatchObject({ mutes: 0, paused: false, ui: 0 });
 });
 
-test('a tap on the video, then quickly on a control: the held tap is replayed first, then the control acts', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
-  await page.evaluate(() => {
-    window.order = [];
-    document.addEventListener('click', (e) => {
-      const t = e.target instanceof Element ? e.target : null;
-      if (t && t.closest('#more')) window.order.push('more');
-      else if (t && t.closest('#taplayer')) window.order.push('mute');
-    });
+test('Instagram calling play() while user-paused doesn\'t resume; the user\'s resume settles it', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await pauseByTap(ig, page);
+  const before = await ig.mediaPlays('v1');
+  const c = await ig.play('v1');
+  await ig.runFor(2000);
+  expect(await call(page, c)).toBe('pending');
+  expect(await state(page)).toMatchObject({ paused: true, ui: 1 });
+  expect(await ig.mediaPlays('v1')).toBe(before);
+  expect(await logs(page)).toMatch(/tap: kept paused \(Instagram asked to play\)/);
+  await tapSel(page, '[data-fr-tapui="play"]');
+  await expect.poll(() => call(page, c)).toBe('resolved');
+  expect((await state(page)).paused).toBe(false);
+});
+
+test('the next reel in the same <video> (new src) plays normally: the pause is cleared', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await pauseByTap(ig, page);
+  const waiting = await ig.play('v1'); // Instagram's play() for the old reel, held
+  const c = await page.evaluate(() => {
+    document.getElementById('v1').src = '/__fixture/media/7.wav';
+    return window.fx.play('v1');
   });
-  await tapVideo(page);
-  const m = await centre(page, '#more');
-  await page.mouse.click(m.x, m.y);
-  expect(await page.evaluate(() => window.order)).toEqual(['mute', 'more']);
+  await expect.poll(() => call(page, c)).toBe('resolved');
+  await expect.poll(() => call(page, waiting)).toBe('rejected:AbortError');
+  expect(await state(page)).toMatchObject({ paused: false, ui: 0 });
+  expect(await logs(page)).toMatch(/tap: pause cleared, new source/);
+});
+
+test('a paused reel scrolled out of view: the pause is cleared, Instagram may play it again', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await pauseByTap(ig, page);
+  await page.evaluate(() => { document.getElementById('reel').style.marginTop = '-2000px'; });
+  await ig.runFor(1100); // animation frames (and the 1 s tick as a backup)
+  expect((await state(page)).ui).toBe(0);
+  expect(await logs(page)).toMatch(/tap: pause cleared, scrolled away/);
+  const c = await ig.play('v1');
+  await expect.poll(() => call(page, c)).toBe('resolved');
+  expect((await state(page)).paused).toBe(false);
+});
+
+test('a swipe (down, move 60 px, up) or a tap with a scroll in between is not a tap; Instagram sees none of it', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  const p = await centre(page, '#reel');
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x, p.y - 60, { steps: 5 });
+  await page.mouse.up();
   await ig.runFor(1000);
-  expect((await state(page)).mutes).toBe(1);
+  expect(await state(page)).toMatchObject({ paused: false, ui: 0, mutes: 0, likes: 0, hearts: 0, seen: {} });
+
+  await page.mouse.move(AWAY.x, AWAY.y);
+  await page.mouse.down();
+  await page.evaluate(() => document.dispatchEvent(new Event('scroll'))); // the reels scroller moved
+  await page.mouse.up();
+  await ig.runFor(1000);
+  expect(await state(page)).toMatchObject({ paused: false, ui: 0, mutes: 0, seen: {} });
+});
+
+test('a pause during a loading hold cancels the hold cleanly; resuming plays without a new full hold', async ({ ig, page }) => {
+  await ig.open('/reels/'); // friction on
+  await page.evaluate(buildReel);
+  const c = await ig.play('v1');
+  expect(await ig.overlays()).toHaveLength(1); // the loading hold
+  await pauseByTap(ig, page);
+  await expect.poll(() => call(page, c)).toBe('rejected:AbortError');
+  expect(await ig.overlays()).toEqual([]); // the hold's overlay is gone: only ours
+  expect((await state(page)).ui).toBe(1);
+  expect(await logs(page)).toMatch(/hold #1 cancelled: pause\(\)/);
+  const { videoStart } = await ig.T();
+  await ig.runFor(videoStart.cap + 500);
+  expect(await ig.released('v1')).toBe(false);
+  expect(await ig.mediaPlays('v1')).toBe(0);
+  expect((await ig.video('v1')).playbackRate).toBe(1); // the preload's rate 0 was given back
+  await tapSel(page, '[data-fr-tapui="play"]');
+  await ig.runFor(10); // the old deadline has passed: "finished loading"
+  expect(await ig.released('v1')).toBe(true);
+  expect(await state(page)).toMatchObject({ paused: false, ui: 0 });
+  // Playing again; no stall started while it was user-paused.
+  expect((await ig.video('v1')).playbackRate).toBe(1);
 });
 
 test('no Like button found: the heart still pops and the Log describes the tap target', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
+  await playingReel(ig, page);
   await page.evaluate(() => document.getElementById('like').remove());
   await tapVideo(page, 2);
   expect((await state(page)).hearts).toBe(1);
   expect(await logs(page)).toMatch(/double tap: no like button found; tap target div#taplayer\[role=button\] < div#clipsoverlay1 < div#reel/);
   await ig.runFor(1000);
-  expect((await state(page)).mutes).toBe(0);
+  expect(await state(page)).toMatchObject({ mutes: 0, paused: false });
 });
 
 test('never likes a comment: with comments in reach and no reel Like found, nothing is liked (review 2026-12-02)', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
+  await playingReel(ig, page);
   await page.evaluate(() => {
     document.getElementById('like').remove(); // the reel's own Like isn't recognised
     const list = document.createElement('div'); // inline comments next to the reel, not a dialog
@@ -225,32 +367,37 @@ test('never likes a comment: with comments in reach and no reel Like found, noth
   expect(await logs(page)).toMatch(/double tap: no like button found/);
 });
 
-test('a held tap is dropped if its reel is gone (swiped away) before the window ends', async ({ ig, page }) => {
-  await ig.open('/reels/');
-  await page.evaluate(buildReel);
-  await tapVideo(page);
+test('a pending single tap is dropped if its reel is gone (swiped away) before the window ends', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await tapVideo(page, 1, AWAY);
   await page.evaluate(() => document.getElementById('reel').remove());
   await ig.runFor(1000);
-  expect((await state(page)).mutes).toBe(0);
-  expect(await logs(page)).toMatch(/single tap dropped/);
+  expect(await page.evaluate(() => document.querySelectorAll('[data-fr-tapui]').length)).toBe(0);
+  expect(await logs(page)).toMatch(/tap: single tap dropped/);
 });
 
-test('OFF experiment day: double tap still likes (UI, not friction)', async ({ ig, page }) => {
+test('OFF experiment day: taps still work like the app (UI, not friction)', async ({ ig, page }) => {
   await ig.open('/reels/', { config: { experiment: true }, experimentDay: 'off' });
   expect((await ig.status()).condition).toBe('off');
   await page.evaluate(buildReel);
+  const c = await ig.play('v1');
+  await expect.poll(() => call(page, c)).toBe('resolved');
   await tapVideo(page, 2);
   expect(await state(page)).toMatchObject({ likes: 1, mutes: 0, hearts: 1 });
+  await ig.runFor(1000);
+  await pauseByTap(ig, page);
 });
 
-test('doubleTap switched off in the tuning panel: taps act at once, double tap = two mute toggles', async ({ ig, page }) => {
-  await ig.open('/reels/', { config: { tuning: true }, tune: { effects: { doubleTap: false } } });
-  await page.evaluate(buildReel);
-  await tapVideo(page);
-  expect((await state(page)).mutes).toBe(1);
+test('switched off in the tuning panel: Instagram gets every event as before (tap = its mute toggle)', async ({ ig, page }) => {
+  await playingReel(ig, page, { config: { tuning: true, intensity: 0 }, tune: { effects: { doubleTap: false } } });
+  await tapVideo(page, 1, AWAY);
+  let s = await state(page);
+  expect(s.mutes).toBe(1);
+  expect(s.seen).toMatchObject({ pointerdown: 1, pointerup: 1, mousedown: 1, mouseup: 1, click: 1 });
   await ig.runFor(1000);
   await tapVideo(page, 2);
-  expect(await state(page)).toMatchObject({ mutes: 3, likes: 0, hearts: 0 });
+  s = await state(page);
+  expect(s).toMatchObject({ mutes: 3, likes: 0, hearts: 0, paused: false, ui: 0 });
 });
 
 test('feed: nothing is held or intercepted', async ({ ig, page }) => {
@@ -260,5 +407,64 @@ test('feed: nothing is held or intercepted', async ({ ig, page }) => {
   expect((await state(page)).mutes).toBe(1);
   await ig.runFor(1000);
   await tapVideo(page, 2);
-  expect(await state(page)).toMatchObject({ mutes: 3, likes: 0, hearts: 0 });
+  expect(await state(page)).toMatchObject({ mutes: 3, likes: 0, hearts: 0, ui: 0 });
+});
+
+test('the tuning panel names the switch after what it does now', async ({ ig, page }) => {
+  await ig.open('/reels/', { config: { tuning: true } });
+  await ig.runFor(1000);
+  await page.click('[data-fr-tune="button"]');
+  await expect(page.locator('[data-fr-tune="panel"]')).toContainText('UI: Reels taps like the app (tap = pause, double tap = like)');
+});
+
+// Review 2026-12-09 fixes.
+test('an unlabelled tappable span (cursor: pointer, e.g. caption "more") reaches Instagram; no pause', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await page.evaluate(() => {
+    const sp = document.getElementById('clipsoverlay1').appendChild(document.createElement('span'));
+    sp.id = 'caption';
+    sp.textContent = 'more';
+    sp.style.cssText = 'position:absolute;left:8px;bottom:40px;cursor:pointer';
+    window.ig.caption = 0;
+    document.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('#caption')) window.ig.caption++; });
+  });
+  await tapSel(page, '#caption');
+  await ig.runFor(WINDOW + 20);
+  expect(await state(page)).toMatchObject({ caption: 1, paused: false, ui: 0, mutes: 0 });
+});
+
+test('a sheet open elsewhere: taps on the video pass through to Instagram (it closes the sheet)', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await page.evaluate(() => {
+    const d = document.body.appendChild(document.createElement('div'));
+    d.setAttribute('role', 'dialog');
+    d.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:120px;background:#222';
+  });
+  await tapVideo(page, 1, AWAY);
+  await ig.runFor(WINDOW + 20);
+  const s = await state(page);
+  expect(s).toMatchObject({ paused: false, ui: 0, mutes: 1 });
+  expect(s.seen).toMatchObject({ pointerdown: 1, pointerup: 1, click: 1 });
+  expect(await logs(page)).toMatch(/tap: passed through, a sheet is open/);
+});
+
+test('double tap on the play symbol: resumes and likes, never pauses again', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await pauseByTap(ig, page);
+  const p = await centre(page, '[data-fr-tapui="play"]');
+  await page.mouse.click(p.x, p.y);
+  await page.mouse.click(p.x, p.y);
+  await ig.runFor(WINDOW + 100);
+  expect(await state(page)).toMatchObject({ paused: false, ui: 0, likes: 1, label: 'Unlike', mutes: 0 });
+});
+
+test('switched off while paused: the reel plays again and the overlay goes', async ({ ig, page }) => {
+  await playingReel(ig, page, { config: { tuning: true, intensity: 0 } });
+  await pauseByTap(ig, page);
+  await page.click('[data-fr-tune="button"]');
+  await page.uncheck('[data-fr-key="effects.doubleTap"]');
+  await page.click('[data-fr-tune="save"]');
+  await ig.runFor(1100);
+  expect(await state(page)).toMatchObject({ paused: false, ui: 0 });
+  expect(await logs(page)).toMatch(/tap: switched off while paused/);
 });

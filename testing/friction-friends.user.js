@@ -82,7 +82,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     gap: 'UI: gap below the status bar (non-Reels)',
     appNag: 'UI: dismiss "open the app" popups',
     noBounce: 'UI: no page bounce on pages that don\'t scroll',
-    doubleTap: 'UI: double-tap a reel to like it',
+    doubleTap: 'UI: Reels taps like the app (tap = pause, double tap = like)',
   };
   const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
   applyEffects();
@@ -236,6 +236,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       syncBounce();
       if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
       ensureTuneButton();
+      tapSweep();
     } catch (_) {}
   }, 1000);
 
@@ -695,7 +696,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
           seen.add(n);
           if (n.hasAttribute('data-fr-top') || getComputedStyle(n).position !== 'fixed') continue;
           if (n === tabBar || n.hasAttribute('data-fr-tabbar') || n.hasAttribute('data-fr-strip') ||
-            n.style.zIndex === '2147483646' || n.closest('[data-fr-tune]')) continue;
+            n.style.zIndex === '2147483646' || n.closest('[data-fr-tune],[data-fr-tapui]')) continue;
           const r = n.getBoundingClientRect();
           if (r.top > 1 || r.bottom <= 1 || r.height <= 0 || r.width < innerWidth * 0.9) continue; // portals are 0x0
           if (inContainer(n)) continue;
@@ -1119,7 +1120,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   // ancestors. The owner pastes it so restyling (e.g. the Reels dock) targets real structure, not
   // guessed class names. Read-only; skips our own panel and overlays.
   function layoutProbe() {
-    const ours = (e) => !!(e && e.closest && e.closest('[data-fr-tune],[data-fr-strip],[data-fr-heart]')) || (e && e.style && e.style.zIndex === '2147483646');
+    const ours = (e) => !!(e && e.closest && e.closest('[data-fr-tune],[data-fr-strip],[data-fr-heart],[data-fr-tapui]')) || (e && e.style && e.style.zIndex === '2147483646');
     const describe = (e) => {
       try {
         const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
@@ -1475,6 +1476,17 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     MP.play = function () {
       const el = this;
       try {
+        // Paused by the user's tap (Reels taps): Instagram's play() waits for the user's resume.
+        const up = el.__frUP;
+        if (up) {
+          if (up.src === srcOf(el) && el.isConnected) {
+            if (!up.held) { up.held = true; log('tap: kept paused (Instagram asked to play)'); }
+            const w = new Promise((res, rej) => up.waits.push({ res, rej }));
+            w.catch(() => {}); // never an unhandled rejection of ours
+            return w;
+          }
+          clearUserPause(el, 'new source');
+        }
         if (!ACTIVE || !videoSurface()) { el.setAttribute('data-fr-ok', ''); return origPlay.apply(el, arguments); }
         const src = srcOf(el);
         const tap = tapMode();
@@ -1517,6 +1529,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     document.addEventListener('play', (e) => {
       try {
         const el = e.target;
+        if (el && el.__frUP && el.__frUP.src === srcOf(el) && !el.paused) { origPause.call(el); return; } // user-paused
         if (!ACTIVE || !(el instanceof HTMLMediaElement) || !videoSurface()) return;
         if (released.get(el) === srcOf(el) || el.__frHold) return;
         // Paused by now: nothing is playing, so there is nothing to hold. (E.g. the 'play' of a
@@ -1549,7 +1562,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   }
   // Never a video tap: navigation / tab bars, headers, menus, dialogs, share sheets, our panels.
   const NOT_MEDIA = 'nav,header,[role="navigation"],[role="tablist"],[role="tab"],[role="banner"],' +
-    '[role="dialog"],[role="alertdialog"],[role="menu"],[role="menuitem"],[aria-modal="true"],[data-fr-tune]';
+    '[role="dialog"],[role="alertdialog"],[role="menu"],[role="menuitem"],[aria-modal="true"],[data-fr-tune],[data-fr-tapui]';
   // The video the user actually tapped, or null. Being inside the video's box isn't enough:
   // a tab bar, sticky header or menu can lie over part of it. The topmost element at the point
   // must be the video itself, or share a container with it that fits within the video's box
@@ -1616,6 +1629,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     try {
       if (el.__frTok !== tok || srcOf(el) !== key) return;
       if (el.__frHold) return; // a loading hold owns the element (and its rate-0 preload)
+      if (el.__frUP) return; // paused by the user's tap
       if (!el.isConnected || el.paused || el.ended || !videoSurface()) return;
       el.__frPrevRate = el.playbackRate || 1;
       el.__frStalling = true;
@@ -1714,26 +1728,40 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     lastTop = top;
   }
 
-  // ------------------------------------------- UI: double-tap a reel to like it
-  // Not friction: like the native app / TikTok (lead decision 2026-12-02). Instagram's web Reels
-  // only know single taps (mute toggle), so a double tap just toggled the sound twice. Applied on
-  // every day and intensity, like the dock; switch "doubleTap" in the tuning panel.
-  // A tap on the video (not on a real control) is held for TAP.window ms. No second tap: the
-  // original tap is replayed as a synthetic click on its target, so Instagram does its usual
-  // single-tap action, only TAP.window later. A second tap in time: both clicks are swallowed,
-  // a heart pops at the tap point and the reel's own Like button is pressed, never Unlike.
-  // Further taps right after (a triple tap) only pop more hearts.
-  // Structure (owner's phone): the reel's UI is [id^="clipsoverlay"], its Like button holds
-  // svg[aria-label="Like"] ("Unlike" once liked). English UI only. Only 'click' is held: if
-  // Instagram toggled mute on pointerup/touchend instead, the hold would not delay it (see Log).
+  // ------------------------------------------- UI: Reels taps like the app
+  // Not friction: like the native app (owner decision 2026-12-09; double-tap-to-like since
+  // 2026-12-02). Applied on every day and intensity, like the dock; switch "doubleTap" in the
+  // tuning panel (the key is kept so saved settings still apply).
+  //   Single tap on the video = pause / resume, after the double-tap window (TAP.window). While
+  //     paused, our own overlay shows a play symbol and, above it, a sound button.
+  //   Double tap = a heart pops and the reel's own Like button is pressed, never Unlike; never a
+  //     pause or a sound toggle. Further taps right after (a triple tap) only pop more hearts.
+  //   Taps on real controls (dtReelAt) = untouched and instant.
+  // Instagram's web Reels toggle mute on a tap, and on the phone they do it on pointer / touch
+  // events, before any click. So Instagram must not see taps on the video area at all. In the
+  // capture phase on window (the first listener there is), for targets dtReelAt accepts:
+  //   - pointerdown / pointerup / pointercancel, touchstart / touchend / touchcancel, mousedown /
+  //     mouseup, click, dblclick: swallowed (stopImmediatePropagation). They are what a tap is
+  //     made of, and on the video Instagram uses them only for its tap action (mute). Never
+  //     preventDefault on them, except click / dblclick (nothing native to lose there): the Reels
+  //     scroller is a native scroll view (sticky swipes move it with scrollTo), so swiping between
+  //     reels is the browser's, not Instagram's JS, and must keep working. Touch / pointer
+  //     listeners are passive, so a swipe never waits for us.
+  //   - pointermove / touchmove / mousemove: passed. Without a down Instagram has no gesture to
+  //     follow, and a move handler is where a JS-driven swipe would live: never touch it.
+  //   - our own synthetic events (the sound button's) are untrusted: always passed.
+  // A tap = pointerup within TAP_MOVE px and TAP_TIME ms of its pointerdown, one finger, with no
+  // scroll of the reel in between. Anything else is a swipe and does nothing.
+  // Like button structure (owner's phone): the reel's UI is [id^="clipsoverlay"], its Like button
+  // holds svg[aria-label="Like"] ("Unlike" once liked). English UI only.
   const TAP = { window: 260 }; // ms between the two taps of a double tap (not a friction number)
+  const TAP_MOVE = 10, TAP_TIME = 400; // a tap: moved at most this far (px), lifted this soon (ms)
   const DT_CONTROL = 'a,button,input,textarea,select,label,[contenteditable]:not([contenteditable="false"]),' +
     '[role="textbox"],[role="link"],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],' +
     '[role="menuitem"],[role="slider"],[data-fr-tune],[data-fr-tabbar]';
   const DT_LIKE = 'svg[aria-label="Like"],svg[aria-label="Unlike"]';
-  const dtReplays = new WeakSet(); // our own replayed clicks: let through
   const dtLiked = new WeakMap(); // reel UI -> when we pressed its Like (Instagram may re-render late)
-  let dtPending = null, dtBurst = 0, dtLastHeart = 0, dtArmed = false, dtCss = false;
+  let dtPending = null, dtBurst = 0, dtArmed = false, dtCss = false;
   const inRect = (r, x, y) => r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   const visArea = (r) => Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) *
     Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
@@ -1746,8 +1774,23 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     if (!lab) return false;
     return !(area > 0 && visArea(n.getBoundingClientRect()) >= area * 0.6);
   }
+  // A sheet, menu or popover open elsewhere (not around the reel): Instagram closes it on a tap
+  // outside, so taps pass through to it while one is shown.
+  const DT_SHEET = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]';
+  let dtSheetLogged = 0;
+  function dtSheetOpen(root) {
+    for (const d of document.querySelectorAll(DT_SHEET)) {
+      if (d.contains(root) || d.closest('[data-fr-tune]')) continue;
+      const r = d.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      const cs = getComputedStyle(d);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      return d;
+    }
+    return null;
+  }
   // The reel a tap at (x, y) on `target` landed on, or null when it isn't a tap on the video:
-  // { ui: its clipsoverlay (or null), root: the reel's own subtree, start, area }.
+  // { ui: its clipsoverlay (or null), root: the reel's own subtree, start, area, video }.
   function dtReelAt(x, y, target) {
     if (!(target instanceof Element)) return null;
     let ui = null;
@@ -1775,8 +1818,16 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     for (let n = target; n; n = n === root ? null : n.parentElement) {
       if (n.matches(DT_CONTROL)) return null;
       if (n.getAttribute('role') === 'button' && dtLabelled(n, area)) return null;
+      // Anything else that looks tappable (a caption "more" span, an audio pill), smaller than the
+      // video: Instagram's, untouched. (Review 2026-12-09: unrecognised controls went dead.)
+      if (area > 0 && visArea(n.getBoundingClientRect()) < area * 0.6 && getComputedStyle(n).cursor === 'pointer') return null;
     }
-    return { ui, root, start, area };
+    const sheet = dtSheetOpen(root);
+    if (sheet) {
+      if (now() - dtSheetLogged > 5000) { dtSheetLogged = now(); log('tap: passed through, a sheet is open', dtChain(sheet)); }
+      return null;
+    }
+    return { ui, root, start, area, video: v };
   }
   // The reel's Like button, searched from its UI outwards: { btn, liked } or null.
   function dtLikeOf(reel) {
@@ -1838,7 +1889,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       svg.appendChild(p);
       h.appendChild(svg);
       host.appendChild(h);
-      dtLastHeart = now();
       setTimeout(() => { try { h.remove(); } catch (_) {} }, 700);
     } catch (_) {}
   }
@@ -1855,57 +1905,289 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       log('double tap: liked');
     } catch (e) { log('double tap: like error', e && e.message); }
   }
-  // The held single tap, replayed on its own target. Dropped if the reel was swiped away.
-  function dtReplay(p) {
+  // ---- user pause (a single tap). el.__frUP = { src, target, x, y, waits, box, snd, ... } while
+  // the user has paused el. Instagram's own play() calls on it (it may resume on visibility) get a
+  // promise that waits for the user's resume. It ends on resume, a new source, the reel scrolling
+  // out of view, the video going away or leaving Reels; Instagram may play it again after that.
+  // Friction keeps out: the pause() cancels any loading hold (and its overlay) or stall, and no
+  // stall starts while user-paused. DESIGN.md principle 2 (never a paused state) is about
+  // friction; this pause is the user's own, and this overlay is its paused UI.
+  const tapPaused = new Set();
+  let tapRaf = 0;
+  const ICON_SOUND = ['M3 9v6h4l5 5V4L7 9H3z', 'M16.5 12c0-1.77-1-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z',
+    'M14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z'];
+  const ICON_MUTED = ['M3 9v6h4l5 5V4L7 9H3z', 'M22 9.41 20.59 8 18 10.59 15.41 8 14 9.41 16.59 12 14 14.59 15.41 16 18 13.41 ' +
+    '20.59 16 22 14.59 19.41 12z'];
+  function tapSvg(size, paths) {
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.style.display = 'block';
+    tapPaths(svg, paths);
+    return svg;
+  }
+  function tapPaths(svg, paths) {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    for (const d of paths) {
+      const p = document.createElementNS(SVGNS, 'path');
+      p.setAttribute('d', d);
+      p.setAttribute('fill', '#fff');
+      svg.appendChild(p);
+    }
+  }
+  // The sound button shows the video's current state.
+  function tapIcon(up, muted) {
+    up.snd.setAttribute('data-fr-muted', muted ? '1' : '0');
+    up.snd.setAttribute('aria-label', muted ? 'Turn sound on' : 'Turn sound off');
+    tapPaths(up.sndSvg, muted ? ICON_MUTED : ICON_SOUND);
+  }
+  // Fixed over the video's visible box, under the heart; only the two buttons take taps. The play
+  // symbol sits in the centre, the sound button 16 px above it: compact, clear of Instagram's
+  // controls along the right edge.
+  function tapUi(el, up) {
+    const box = document.createElement('div');
+    box.setAttribute('data-fr-tapui', 'box');
+    box.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483644;pointer-events:none;' +
+      'display:flex;align-items:center;justify-content:center';
+    box.__frVideo = el;
+    // The play symbol fills a 72 px box in the centre; the sound button sits above it (siblings, so
+    // the symbol's shadow / opacity don't apply to the button and its backdrop blur works).
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:relative;width:72px;height:72px;pointer-events:none';
+    const play = document.createElement('div');
+    play.setAttribute('data-fr-tapui', 'play');
+    play.setAttribute('role', 'button');
+    play.setAttribute('aria-label', 'Play');
+    play.style.cssText = 'position:absolute;left:0;top:0;width:72px;height:72px;pointer-events:auto;cursor:pointer;opacity:.8;' +
+      'filter:drop-shadow(0 2px 6px rgba(0,0,0,.4))';
+    play.appendChild(tapSvg(72, ['M8 5v14l11-7z']));
+    const snd = document.createElement('div');
+    snd.setAttribute('data-fr-tapui', 'sound');
+    snd.setAttribute('role', 'button');
+    snd.style.cssText = 'position:absolute;left:50%;bottom:calc(100% + 16px);width:44px;height:44px;margin-left:-22px;' +
+      'box-sizing:border-box;border-radius:50%;display:flex;align-items:center;justify-content:center;' +
+      'pointer-events:auto;cursor:pointer;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.2);' +
+      '-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)';
+    up.sndSvg = tapSvg(22, ICON_SOUND);
+    snd.appendChild(up.sndSvg);
+    wrap.appendChild(play);
+    wrap.appendChild(snd);
+    box.appendChild(wrap);
+    up.box = box;
+    up.snd = snd;
+    tapIcon(up, !!el.muted);
+    return box;
+  }
+  function tapPosition(el, up) {
+    const r = mediaRect(el, up.clips);
+    const s = up.box.style;
+    s.display = r.w > 0 && r.h > 0 ? 'flex' : 'none';
+    s.left = r.x + 'px'; s.top = r.y + 'px'; s.width = r.w + 'px'; s.height = r.h + 'px';
+  }
+  // Ends user pauses that no longer apply, and keeps each overlay on its video. Every frame while
+  // one is shown, and on the 1 s tick.
+  function tapSweep() {
+    for (const el of [...tapPaused]) {
+      try {
+        const up = el.__frUP;
+        if (!up) { tapPaused.delete(el); continue; }
+        const r = el.getBoundingClientRect(), a = r.width * r.height;
+        const why = !el.isConnected ? 'the video is gone' : surface() !== 'reels' ? 'left Reels'
+          : !EFFECTS.doubleTap ? 'switched off' : srcOf(el) !== up.src ? 'new source'
+            : a <= 0 || visArea(r) < a * 0.5 ? 'scrolled away' : '';
+        if (why === 'switched off') { log('tap: switched off while paused'); userResume(el); }
+        else if (why) clearUserPause(el, why);
+        else tapPosition(el, up);
+      } catch (_) {}
+    }
+  }
+  function tapTrack() {
+    tapRaf = 0;
+    try { tapSweep(); } catch (_) {}
+    if (tapPaused.size) tapRaf = requestAnimationFrame(tapTrack);
+  }
+  function userPause(el, p) {
+    if (el.__frUP) return;
+    const up = { src: srcOf(el), target: p.target, x: p.x, y: p.y, waits: [], clips: clipsOf(el), held: false };
+    el.__frUP = up;
+    tapPaused.add(el); // first: the sweep can always clear it
+    try {
+      (document.body || document.documentElement).appendChild(tapUi(el, up));
+      up.onVol = () => { try { if (el.__frUP === up) tapIcon(up, !!el.muted); } catch (_) {} };
+      el.addEventListener('volumechange', up.onVol);
+      tapPosition(el, up);
+    } catch (e) { // no overlay, no pause: a paused reel the user can't see is paused is worse
+      clearUserPause(el, 'overlay error');
+      log('tap: pause failed', e && e.message);
+      return;
+    }
+    try { el.pause(); } catch (_) {} // our MP.pause: cancels a loading hold / stall first
+    if (!tapRaf) tapRaf = requestAnimationFrame(tapTrack);
+    log('tap: paused', tail(up.src));
+  }
+  // Removes the pause (overlay, flag). Unless resuming, Instagram's waiting play() calls are
+  // rejected like an interrupted native play().
+  function clearUserPause(el, why, resuming) {
+    const up = el.__frUP;
+    if (!up) return null;
+    el.__frUP = null;
+    tapPaused.delete(el);
+    try { if (up.box) up.box.remove(); } catch (_) {}
+    try { el.removeEventListener('volumechange', up.onVol); } catch (_) {}
+    if (!resuming) {
+      for (const w of up.waits) { try { w.rej(abortError(why)); } catch (_) {} }
+      log('tap: pause cleared,', why);
+    }
+    return up;
+  }
+  function userResume(el) {
+    const up = clearUserPause(el, 'resumed', true);
+    if (!up) return;
+    log('tap: resumed');
+    let p;
+    try { p = el.play(); } catch (e) { p = Promise.reject(e); } // our MP.play: friction as usual
+    Promise.resolve(p).then(() => { for (const w of up.waits) w.res(); }, (e) => { for (const w of up.waits) w.rej(e); });
+  }
+  // Sound through Instagram's own mute, so its global state (it carries to the next reels) stays in
+  // sync: the tap sequence it listens to, on the element the pausing tap landed on. If the video's
+  // muted state didn't change 100 ms later, the video itself is toggled (Log says which).
+  function tapSound(el) {
+    const up = el.__frUP;
+    if (!up) return;
+    const before = !!el.muted, tg = up.target;
+    if (tg && tg.isConnected) {
+      const base = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1, button: 0,
+        clientX: up.x, clientY: up.y, screenX: up.x, screenY: up.y };
+      const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+      const ptr = Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true, width: 1, height: 1 }, base);
+      for (const [C, type, extra] of [[PE, 'pointerdown', { buttons: 1 }], [PE, 'pointerup', { buttons: 0 }],
+        [MouseEvent, 'mousedown', { buttons: 1 }], [MouseEvent, 'mouseup', { buttons: 0 }], [MouseEvent, 'click', { buttons: 0 }]]) {
+        try { tg.dispatchEvent(new C(type, Object.assign({}, C === PE ? ptr : base, extra))); } catch (_) {}
+      }
+    }
+    setTimeout(() => {
+      try {
+        if (!!el.muted === before) {
+          el.muted = !before;
+          log('tap: sound', before ? 'on' : 'off', 'via the video (fallback)');
+        } else log('tap: sound', el.muted ? 'off' : 'on', 'via Instagram');
+        if (el.__frUP === up) tapIcon(up, !!el.muted);
+      } catch (_) {}
+    }, 100);
+  }
+  // A single tap, once the double-tap window has passed without a second one.
+  function dtSingle(p) {
     try {
       if (dtPending !== p) return;
       dtPending = null;
       clearTimeout(p.timer);
-      const tg = p.target;
-      if (!tg.isConnected || surface() !== 'reels' || (p.ui && !inRect(p.ui.getBoundingClientRect(), p.x, p.y))) {
-        log('double tap: single tap dropped, the reel is gone');
+      const v = p.reel.video;
+      if (!v || !v.isConnected || surface() !== 'reels' || (p.reel.ui && !inRect(p.reel.ui.getBoundingClientRect(), p.x, p.y))) {
+        log('tap: single tap dropped, the reel is gone');
         return;
       }
-      const ev = new MouseEvent('click', p.init);
-      dtReplays.add(ev);
-      tg.dispatchEvent(ev);
-      log('double tap: single tap replayed');
+      if (v.__frUP) userResume(v);
+      else userPause(v, p);
     } catch (_) {}
   }
-  const dtSwallow = (e) => { e.stopImmediatePropagation(); e.preventDefault(); };
-  // Capture phase on window: before React's root listener and before every other click handler.
-  addEventListener('click', (e) => {
+  function onReelTap(g) {
+    const t = now();
+    const p = dtPending;
+    if (p && t - p.at > TAP.window) dtSingle(p); // its timer is late (busy page): it was a single tap
+    if (dtPending || t < dtBurst) { // the second tap of a double tap, or more taps right after
+      if (dtPending) { clearTimeout(dtPending.timer); dtPending = null; }
+      dtBurst = t + TAP.window;
+      dtLike(g.reel, g.x, g.y, g.target);
+      return;
+    }
+    const np = { reel: g.reel, target: g.target, x: g.x, y: g.y, at: t, timer: 0 };
+    np.timer = setTimeout(() => dtSingle(np), TAP.window);
+    dtPending = np;
+  }
+
+  // ---- the listeners (see the top of this section for what is swallowed and why)
+  let tapG = null; // the gesture in progress: { kind: 'reel' | 'play' | 'sound', reel?, id, x, y, at, target, moved, scrolled }
+  const tapOn = () => EFFECTS.doubleTap && surface() === 'reels';
+  const tapPoint = (e) => {
+    const l = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]);
+    return l ? { x: l.clientX, y: l.clientY } : { x: e.clientX, y: e.clientY };
+  };
+  // What a trusted event is on: our pause overlay's buttons, the video of a reel, or null.
+  function tapWhat(e) {
+    const t = e.target;
+    const ui = t instanceof Element ? t.closest('[data-fr-tapui="sound"],[data-fr-tapui="play"]') : null;
+    if (ui) return { kind: ui.getAttribute('data-fr-tapui'), ui };
+    const pt = tapPoint(e);
+    const reel = dtReelAt(pt.x, pt.y, t);
+    return reel ? { kind: 'reel', reel } : null;
+  }
+  addEventListener('pointerdown', (e) => {
     try {
-      if (dtReplays.has(e) || !e.isTrusted || !EFFECTS.doubleTap || surface() !== 'reels') return;
-      const x = e.clientX, y = e.clientY, t = now();
-      const p = dtPending;
-      if (p && t - p.at > TAP.window) dtReplay(p); // its timer is late (busy page): it was a single tap
-      const reel = dtReelAt(x, y, e.target);
-      if (!reel) {
-        if (dtPending) dtReplay(dtPending); // keep the order: the held tap first, then this one
-        return;
-      }
-      dtSwallow(e);
-      if (dtPending || t < dtBurst) { // the second tap of a double tap, or more taps right after
-        if (dtPending) { clearTimeout(dtPending.timer); dtPending = null; }
-        dtBurst = t + TAP.window;
-        dtLike(reel, x, y, e.target);
-        return;
-      }
-      if (!dtArmed) { dtArmed = true; log('double tap: armed on click'); }
-      const init = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1,
-        clientX: x, clientY: y, screenX: e.screenX, screenY: e.screenY, button: e.button,
-        ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey };
-      const np = { target: e.target, x, y, at: t, ui: reel.ui, init, timer: 0 };
-      np.timer = setTimeout(() => dtReplay(np), TAP.window);
-      dtPending = np;
+      if (!e.isTrusted || !tapOn()) return;
+      const w = tapWhat(e);
+      if (!w) return;
+      e.stopImmediatePropagation();
+      if (!e.isPrimary) { if (tapG) tapG.moved = true; return; } // a second finger: not a tap
+      if (!dtArmed) { dtArmed = true; log('tap: armed (pointer events)'); }
+      tapG = Object.assign(w, { id: e.pointerId, x: e.clientX, y: e.clientY, at: now(), target: e.target, moved: false, scrolled: false });
     } catch (_) {}
-  }, true);
-  // The browser's own dblclick after our double tap: nobody else acts on it (no double like).
-  addEventListener('dblclick', (e) => {
+  }, { capture: true, passive: true });
+  addEventListener('pointermove', (e) => { // passed through, only watched
     try {
-      if (!e.isTrusted || !EFFECTS.doubleTap || surface() !== 'reels') return;
-      if (now() - dtLastHeart < 1000 && dtReelAt(e.clientX, e.clientY, e.target)) dtSwallow(e);
+      const g = tapG;
+      if (g && e.pointerId === g.id && Math.hypot(e.clientX - g.x, e.clientY - g.y) > TAP_MOVE) g.moved = true;
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  // A scroll of anything holding the tapped element (the Reels scroller, the page) makes it a swipe.
+  document.addEventListener('scroll', (e) => {
+    try {
+      const g = tapG, s = e.target;
+      if (g && s && typeof s.contains === 'function' && s.contains(g.target)) g.scrolled = true;
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  addEventListener('pointerup', (e) => {
+    try {
+      if (!e.isTrusted || !tapOn()) return;
+      const g = tapG && e.pointerId === tapG.id ? tapG : null;
+      if (!g) { if (tapWhat(e)) e.stopImmediatePropagation(); return; }
+      tapG = null;
+      e.stopImmediatePropagation();
+      const tap = !g.moved && !g.scrolled && now() - g.at <= TAP_TIME &&
+        Math.hypot(e.clientX - g.x, e.clientY - g.y) <= TAP_MOVE;
+      if (!tap) return; // a swipe: nothing of ours
+      if (g.kind === 'reel') { onReelTap(g); return; }
+      const box = g.ui.closest('[data-fr-tapui="box"]');
+      const el = box && box.__frVideo;
+      if (!el || !el.__frUP) return;
+      if (g.kind === 'sound') { tapSound(el); return; }
+      if (dtPending) { clearTimeout(dtPending.timer); dtPending = null; }
+      dtBurst = now() + TAP.window; // a second tap right after (a double tap there) likes, never re-pauses
+      userResume(el); // the play symbol
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  addEventListener('pointercancel', (e) => { // the browser took the touch for a scroll
+    try {
+      if (!e.isTrusted || !tapOn()) return;
+      if (tapG && e.pointerId === tapG.id) { tapG = null; e.stopImmediatePropagation(); return; }
+      if (tapWhat(e)) e.stopImmediatePropagation();
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  for (const type of ['touchstart', 'touchend', 'touchcancel', 'mousedown', 'mouseup', 'click', 'dblclick']) {
+    const passive = type.startsWith('touch');
+    addEventListener(type, (e) => {
+      try {
+        if (!e.isTrusted || !tapOn() || !tapWhat(e)) return;
+        e.stopImmediatePropagation();
+        if (type === 'click' || type === 'dblclick') e.preventDefault();
+      } catch (_) {}
+    }, { capture: true, passive });
+  }
+  // A reused <video> given the next reel's source: that one plays normally.
+  document.addEventListener('loadstart', (e) => {
+    try {
+      const el = e.target;
+      if (el && el.__frUP && srcOf(el) !== el.__frUP.src) clearUserPause(el, 'new source');
     } catch (_) {}
   }, true);
 
