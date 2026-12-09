@@ -337,6 +337,26 @@ test('Explore search results (a tall layer at the top) are padded inside, never 
   expect((await rect(page, 'firstrow')).top).toBe(SAT); // first row below the status bar
 });
 
+// Bug 2026-12-09: a DM thread opened for the first time is short while it loads, got moved down
+// as a "bar", and kept that after growing to full height (chat too low, off the bottom).
+test('DM thread first open: a layer tagged while short is re-tagged full-height once it grows', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/');
+  await build(page, 'dm');
+  await page.evaluate(() => { const c = document.getElementById('chat'); c.style.height = '60px'; c.style.minHeight = '0'; });
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  expect(await page.evaluate(() => document.getElementById('chat').getAttribute('data-fr-top'))).toBe('top');
+  await page.evaluate(() => { // loaded: Instagram sizes it to the screen and adds the messages
+    const c = document.getElementById('chat'); c.style.height = '100vh'; c.style.minHeight = '100vh';
+    c.appendChild(document.createElement('div'));
+  });
+  await ig.runFor(100);
+  expect(await page.evaluate(() => document.getElementById('chat').getAttribute('data-fr-top'))).toBe('full');
+  const vh = await page.evaluate(() => innerHeight);
+  expect(await rect(page, 'chat')).toEqual({ top: 0, bottom: vh, height: vh });
+  expect((await rect(page, 'composer')).bottom).toBe(vh);
+});
+
 test('stories are full screen like Reels: no gap, no strip', async ({ ig, page }) => {
   await ig.open('/stories/someone/123/');
   await build(page, 'feed');

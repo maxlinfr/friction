@@ -662,6 +662,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   }
   function gapFrame() {
     gapRaf = 0;
+    try { pruneGap(); } catch (_) {}
     try { scanTop(); } catch (_) {}
   }
   // The strip takes the page's colour (dark mode is rgb(12,16,20), not black): the top-most moved
@@ -706,6 +707,18 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         e.removeAttribute('data-fr-top');
         gapTagged.delete(e);
         log('gap: untagged (no longer fixed)', e.tagName.toLowerCase());
+        continue;
+      }
+      // Tagged while Instagram was still rendering it (a DM thread opened for the first time is
+      // short while it loads): a moved-down "bar" that has grown into a full-height layer must be
+      // padded inside instead, or the whole chat sits too low and runs off the bottom. One way
+      // only (never back to "top"), so a layer can't flip-flop while it resizes.
+      if (e.getAttribute('data-fr-top') === 'top') {
+        const r = e.getBoundingClientRect();
+        if (r.height > 150 || r.bottom - gapPx >= innerHeight - 2) {
+          e.setAttribute('data-fr-top', 'full');
+          log('gap: re-tagged full-height (it grew)', e.tagName.toLowerCase(), JSON.stringify(rectOf(e)));
+        }
       }
     }
   }
