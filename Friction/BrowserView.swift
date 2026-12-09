@@ -268,8 +268,22 @@ struct BrowserView: UIViewRepresentable {
                 guard let decel = (dict["decel"] as? NSNumber)?.doubleValue, decel.isFinite else { return }
                 let clamped = min(max(decel, 0.95), 0.998)
                 webView?.scrollView.decelerationRate = UIScrollView.DecelerationRate(rawValue: CGFloat(clamped))
+            case "report":
+                handleReport(dict)
             default:
                 break   // unknown types are ignored
+            }
+        }
+
+        /// DEV ONLY (tuning panel "Report"). Snapshot first, then the sheet; no snapshot is not fatal.
+        private func handleReport(_ dict: [String: Any]) {
+            guard FrictionSettings.tuning, let webView = webView else { return }
+            let cfg = WKSnapshotConfiguration()
+            cfg.afterScreenUpdates = true
+            webView.takeSnapshot(with: cfg) { image, _ in
+                DispatchQueue.main.async {
+                    ReportPresenter.present(ReportContext(body: dict, screenshot: image))
+                }
             }
         }
 
