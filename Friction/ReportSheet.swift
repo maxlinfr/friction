@@ -65,6 +65,10 @@ struct ReportSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Text("Sends: your description, device info, engine status, the log and the page layout (may include text on the page, e.g. DMs), and the screenshot if on. To \(ReportUploader.repo) (private repo).")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("What happened?") {
                     TextField("Describe the problem", text: $model.text, axis: .vertical)
                         .lineLimit(4...10)
@@ -103,6 +107,8 @@ struct ReportSheet: View {
                         Text(err).foregroundStyle(.red).textSelection(.enabled)
                     }
                     Button(model.copied ? "Copied" : "Copy report") { model.copyReport() }
+                    Text("Copy report puts the full report (may include page text) on the clipboard.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     if model.hasToken {
                         Button("Forget token", role: .destructive) { model.forgetToken() }
                             .disabled(model.sending)
@@ -114,6 +120,7 @@ struct ReportSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(model.doneText == nil ? "Cancel" : "Close") { dismiss() }
+                        .disabled(model.sending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") { model.send() }
