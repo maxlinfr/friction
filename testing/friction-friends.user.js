@@ -86,6 +86,49 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   };
   const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
   applyEffects();
+  // UI size (tuning panel, owner 2026-12-09): Instagram's mobile site is denser than its app. A
+  // scale above 100 % lays the page out narrower and zooms it to fit the screen, like Safari's
+  // page zoom (aA): everything grows together, no sideways scrolling. Done through Instagram's own
+  // viewport meta (width = screen width / scale, and initial/min/max-scale = scale), restored
+  // exactly when the scale goes back to 100 %. Not saved = 100 %: Instagram's own size.
+  const UI_SCALE = { min: 80, max: 130 };
+  const uiScale = () => (finite(tune.uiScale) ? Math.min(UI_SCALE.max, Math.max(UI_SCALE.min, tune.uiScale)) : 100);
+  let vpMeta = null, vpWait = null, vpObs = null;
+  function applyScale() {
+    try {
+      const m = document.querySelector('meta[name="viewport"]');
+      if (!m) { // document start: wait for Instagram's meta to be parsed
+        if (!vpWait && typeof MutationObserver === 'function' && uiScale() !== 100) {
+          vpWait = new MutationObserver(() => {
+            try { if (document.querySelector('meta[name="viewport"]')) { vpWait.disconnect(); vpWait = null; applyScale(); } } catch (_) {}
+          });
+          vpWait.observe(document, { childList: true, subtree: true });
+        }
+        return;
+      }
+      if (m !== vpMeta) { vpMeta = m; if (!m.hasAttribute('data-fr-orig')) m.setAttribute('data-fr-orig', m.getAttribute('content') || ''); }
+      const orig = m.getAttribute('data-fr-orig');
+      const pct = uiScale();
+      let want = orig;
+      if (pct !== 100) {
+        const k = pct / 100, parts = new Map();
+        for (const p of orig.split(',')) { const [a, b] = p.split('='); if (a && a.trim()) parts.set(a.trim(), (b || '').trim()); }
+        parts.set('width', String(Math.round((screen.width || innerWidth) / k)));
+        for (const key of ['initial-scale', 'minimum-scale', 'maximum-scale']) parts.set(key, String(Math.round(k * 10000) / 10000));
+        want = [...parts].map(([a, b]) => (b ? a + '=' + b : a)).join(', ');
+      }
+      if (m.getAttribute('content') !== want) {
+        m.setAttribute('content', want);
+        log('ui size', pct + '%', want);
+      }
+      // Instagram could rewrite its meta later: put ours back (only while a scale is set).
+      if (!vpObs && pct !== 100 && typeof MutationObserver === 'function') {
+        vpObs = new MutationObserver(() => { try { if (uiScale() !== 100) applyScale(); } catch (_) {} });
+        vpObs.observe(m, { attributes: true, attributeFilter: ['content'] });
+      }
+    } catch (_) {}
+  }
+  applyScale();
   const tunedIntensity = () => (finite(tune.intensity) && tune.intensity >= 0 ? tune.intensity : (Number(CFG.intensity) || 0));
 
   let BASE = 0, condition = 'off', M = 0, ACTIVE = false;
@@ -1846,6 +1889,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     };
   }
   function applyAllTuning() {
+    applyScale();
     applyTunables();
     applyEffects();
     setIntensity(tunedIntensity());
@@ -2006,6 +2050,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       section('Session');
       numRow('intensity', finite(tune.intensity) ? tune.intensity : null,
         'override of the app setting; empty = use the app (' + (Number(CFG.intensity) || 0) + ')', 0.1, Number(CFG.intensity) || 0);
+      numRow('uiScale', finite(tune.uiScale) ? tune.uiScale : null,
+        'UI size in % (100 = Instagram as it comes; try 105-110); empty = 100', 5, 100);
       const mins = numRow('minutes', +minutes().toFixed(1), 'simulate session minutes (applies at once, not saved)', 1, null, false);
       mins.setAttribute('data-fr-key', 'minutes');
       const setRow = mkc('div', '__frt-row');
@@ -2050,6 +2096,12 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
         const next = {}, bad = [];
         for (const [key, inp] of inputs) {
           if (key.startsWith('effects.')) { if (!inp.checked) setPath(next, key, false); continue; }
+          if (key === 'uiScale') {
+            if (inp.value.trim() === '') continue;
+            const v = parseFloat(inp.value);
+            if (finite(v) && v >= UI_SCALE.min && v <= UI_SCALE.max) { if (v !== 100) next.uiScale = v; } else bad.push(key + ' (' + UI_SCALE.min + '-' + UI_SCALE.max + ')');
+            continue;
+          }
           if (key === 'intensity') {
             if (inp.value.trim() === '') continue;
             const v = parseFloat(inp.value);

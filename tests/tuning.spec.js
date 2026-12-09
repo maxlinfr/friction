@@ -351,3 +351,52 @@ test.describe('tuning panel', () => {
     expect(await ig.overlays()).toEqual([]);
   });
 });
+
+// UI size (owner 2026-12-09): Instagram's mobile site is denser than its app; the scale zooms the
+// page like Safari's page zoom, through Instagram's own viewport meta.
+const vp = (page) => page.evaluate(() => document.querySelector('meta[name="viewport"]').getAttribute('content'));
+test.describe('UI size', () => {
+  test('default: Instagram\'s viewport untouched', async ({ ig, page }) => {
+    await ig.open('/', { config: TUNING });
+    await ig.runFor(1000);
+    expect(await vp(page)).toBe('width=device-width, initial-scale=1');
+  });
+
+  test('saved 110 %: laid out narrower and zoomed to fit; back to 100 % restores it exactly', async ({ ig, page }) => {
+    await ig.open('/', { config: TUNING, tune: { uiScale: 110 } });
+    await ig.runFor(1000);
+    const w = await page.evaluate(() => Math.round(screen.width / 1.1));
+    expect(await vp(page)).toBe(`width=${w}, initial-scale=1.1, minimum-scale=1.1, maximum-scale=1.1`);
+    await openPanel(ig, page);
+    await page.fill(field('uiScale'), '100');
+    await page.click('[data-fr-tune="save"]');
+    expect(await vp(page)).toBe('width=device-width, initial-scale=1');
+    expect((await tuneStore(page)).uiScale).toBeUndefined();
+  });
+
+  test('set from the panel, applied at once; out of range is refused', async ({ ig, page }) => {
+    await ig.open('/', { config: TUNING });
+    await openPanel(ig, page);
+    await page.fill(field('uiScale'), '200');
+    await page.click('[data-fr-tune="save"]');
+    expect(await page.locator('[data-fr-tune="msg"]').textContent()).toMatch(/uiScale \(80-130\)/);
+    expect(await vp(page)).toBe('width=device-width, initial-scale=1');
+    await page.fill(field('uiScale'), '105');
+    await page.click('[data-fr-tune="save"]');
+    expect(await vp(page)).toMatch(/initial-scale=1\.05, minimum-scale=1\.05, maximum-scale=1\.05$/);
+    expect((await tuneStore(page)).uiScale).toBe(105);
+  });
+
+  test('Instagram rewriting its meta gets the scale put back', async ({ ig, page }) => {
+    await ig.open('/', { config: TUNING, tune: { uiScale: 110 } });
+    await ig.runFor(1000);
+    await page.evaluate(() => document.querySelector('meta[name="viewport"]').setAttribute('content', 'width=device-width, initial-scale=1'));
+    await expect.poll(() => vp(page)).toMatch(/initial-scale=1\.1,/);
+  });
+
+  test('without the tuning panel a saved scale is ignored', async ({ ig, page }) => {
+    await ig.open('/', { tune: { uiScale: 110 } });
+    await ig.runFor(1000);
+    expect(await vp(page)).toBe('width=device-width, initial-scale=1');
+  });
+});
