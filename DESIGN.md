@@ -60,7 +60,8 @@ principle 4's "grows with time on the surface".
   the clock.
   - *How:* the web view is full screen and is not resized, with one exception: in a DM thread
     (`/direct/`) it shrinks to sit above the keyboard, animated with the keyboard's own curve, so iOS
-    never pans the page and the chat header doesn't dip. Elsewhere a native resize makes the page
+    shouldn't pan the page and the chat header shouldn't dip (to verify on the phone, round 2).
+    Elsewhere a native resize makes the page
     slide and bounce, so Reels comments and Explore search keep the full-bleed behaviour.
   - On non-Reels pages the engine leaves a gap the size of the top inset, filled with a strip in
     Instagram's own page colour (dark mode is rgb 12,16,20, not black).
@@ -85,6 +86,16 @@ principle 4's "grows with time on the surface".
 - **Developer tools, for dev builds only:** a "Live engine" switch, so the engine updates from GitHub
   without re-sideloading, and an on-phone tuning panel. Both must be removed for TestFlight and the
   App Store (guideline 2.5.2).
+  - **Report** (decided 2026-12-09), in the tuning panel. It opens a native sheet showing what will
+    be sent: the owner's description, device info, engine status, the log, the page layout (which
+    can include text on the page, such as DMs) and, if switched on, a screenshot. Nothing leaves
+    the phone until the owner taps Send.
+  - It goes to a **private** GitHub repo (default `maxlinfr/friction-reports`) as an issue plus
+    files. It must never go to `maxlinfr/friction`, which is public; the app refuses that repo.
+  - The GitHub token is pasted on the phone and kept only in the iOS Keychain (this device only).
+    It is never in the repo, logs or settings.
+  - Dev-only like the rest: compile it out, or replace it, for TestFlight and the App Store, since
+    beta testers won't have a token.
 
 **Still to decide**
 - Does time in DMs or profiles count as "away" for decay? The proposal is yes.
