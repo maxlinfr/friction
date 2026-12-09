@@ -72,6 +72,29 @@ test.describe('feed: tap to play', () => {
     expect(await ig.mediaPauses('v1')).toBe(0);
   });
 
+  test('tap hold: a video still loading after the hold keeps its spinner until it can play (max(fake, real))', async ({ ig, page }) => {
+    await ig.open('/', { config: { intensity: 0.3 } });
+    const LOAD = 2500; // longer than any feed tap hold at intensity 0.3
+    await page.evaluate((ms) => window.__media.loadIn('v1', ms), LOAD);
+    await tap(page, '#v1');
+    const c = await ig.play('v1');
+    const line = (await page.evaluate(() => window.__friction.logs())).find((l) => /hold #\d+ start \d+ ms feed tap/.test(l));
+    const d = Number(/start (\d+) ms/.exec(line)[1]);
+    // Loading behind the hold: the real play() at rate 0, nothing advancing.
+    expect(await ig.video('v1')).toEqual({ paused: false, playbackRate: 0 });
+    await ig.runFor(d + 100);
+    expect(await ig.overlays()).toHaveLength(1);
+    expect(await ig.released('v1')).toBe(false);
+    expect(await ig.mediaPlays('v1')).toBe(0);
+    const t = d + 100 + (await ig.runUntilReleased('v1'));
+    expect(t).toBeGreaterThanOrEqual(LOAD);
+    expect(t).toBeLessThanOrEqual(LOAD + 50);
+    await expect.poll(() => call(page, c)).toBe('resolved');
+    expect(await ig.overlays()).toEqual([]);
+    expect(await ig.video('v1')).toEqual({ paused: false, playbackRate: 1 });
+    expect(await ig.mediaPauses('v1')).toBe(0);
+  });
+
   test('a tap on a video Instagram never asked to play also loads, then plays it', async ({ ig, page }) => {
     await ig.open('/');
     await tap(page, '#v2');
@@ -215,7 +238,8 @@ test.describe('feed: tap to play', () => {
     await ig.open('/');
     await tap(page, '#v1');
     await ig.runUntilReleased('v1', { step: 250 });
-    const rates = () => page.evaluate(() => window.__media.rates('v1'));
+    const since = await page.evaluate(() => Date.now()); // after the hold's own rate writes
+    const rates = () => page.evaluate((since) => window.__media.rates('v1', since), since);
     for (let t = 0; t < 600_000 && (await rates()).length < 2; t += 10_000) await ig.runFor(10_000);
     const r = await rates();
     expect(r.length).toBeGreaterThanOrEqual(2);

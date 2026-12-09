@@ -69,7 +69,7 @@ test.describe('video loading hold (Reels, default intensity)', () => {
 
   test('a video started by autoplay (play event, no play() call) is caught and held', async ({ ig, page }) => {
     await ig.open('/reels/');
-    await page.evaluate(() => document.getElementById('v1').dispatchEvent(new Event('play')));
+    await page.evaluate(() => window.__media.autoplay('v1'));
     expect(await ig.overlays()).toHaveLength(1);
     expect(await ig.released('v1')).toBe(false);
     await ig.runUntilReleased('v1');
@@ -101,6 +101,8 @@ test.describe('video loading hold (Reels, default intensity)', () => {
     await ig.runUntilReleased('v1', { step: 250 });
     await expect.poll(() => ig.playState('v1')).toBe('resolved');
     const pausesBefore = await ig.mediaPauses('v1');
+    // Rate writes from here on: the hold's own (preload at 0, restored at release) are before.
+    const since = await page.evaluate(() => Date.now());
     // Record every overlay the engine adds (its tint) from here on.
     await page.evaluate(() => {
       window.__added = [];
@@ -111,7 +113,7 @@ test.describe('video loading hold (Reels, default intensity)', () => {
 
     // Play on (10 s chunks of fake time) until one stall has started and ended. The stall rate
     // starts at T.stallRate0 (~1 / 28 s) and rises with the session: P(no stall in 600 s) ~ e^-30.
-    const rateLog = () => page.evaluate(() => window.__media.rates('v1'));
+    const rateLog = () => page.evaluate((since) => window.__media.rates('v1', since), since);
     for (let t = 0; t < 600_000 && (await rateLog()).length < 2; t += 10_000) await ig.runFor(10_000);
     const rates = await rateLog();
     const { stall } = await ig.T();

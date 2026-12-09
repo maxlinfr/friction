@@ -1173,6 +1173,33 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
             .map((b) => String(b.innerText || b.getAttribute('aria-label') || '').trim().slice(0, 30)),
         }));
     } catch (_) {}
+    try { // where the page is scrolled to, and how tall it is
+      const se = document.scrollingElement || document.documentElement;
+      out.scroll = { x: Math.round(scrollX), y: Math.round(scrollY), docH: se ? se.scrollHeight : null };
+    } catch (_) {}
+    try { // text boxes (report #3: the Reels comment box ends up below the screen), and what hides them
+      out.inputs = [...document.querySelectorAll('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')]
+        .filter((e) => !e.closest('[data-fr-tune]')).slice(0, 8).map((e) => {
+          const r = e.getBoundingClientRect();
+          const d = Object.assign(describe(e), {
+            placeholder: String(e.getAttribute('placeholder') || '').slice(0, 40) || undefined,
+            inView: r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth,
+          });
+          if (d.aria) d.aria = String(d.aria).slice(0, 40); // its aria-label
+          // The nearest ancestor that clips it or hides it.
+          let n = e.parentElement;
+          for (let i = 0; n && n !== document.documentElement && i < 12; i++, n = n.parentElement) {
+            const cs = getComputedStyle(n);
+            const clip = /hidden|clip|auto|scroll/.test(cs.overflowX + ' ' + cs.overflowY);
+            const hide = cs.opacity === '0' || cs.visibility === 'hidden' || cs.display === 'none';
+            if (!clip && !hide) continue;
+            d.clippedBy = Object.assign(describe(n), { up: i + 1, overflow: cs.overflowX + ' ' + cs.overflowY },
+              hide ? { opacity: cs.opacity, visibility: cs.visibility, display: cs.display } : {});
+            break;
+          }
+          return d;
+        });
+    } catch (_) {}
     return out;
   }
   window.__friction.layout = () => { try { return layoutProbe(); } catch (e) { return { error: e && e.message }; } };
@@ -1222,16 +1249,137 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     const resumed = !!(last && last.src === h.src);
     const d = resumed ? Math.max(0, last.until - now()) : delay(spec);
     h.waiting = false;
+    h.timed = true;
     el.__frLast = { src: h.src, until: now() + d };
     log('hold #' + h.id, 'start', d | 0, 'ms', label + (resumed ? ' (resumed)' : ''), tail(h.src));
     showOverlay(el, true);
-    h.timer = setTimeout(() => releaseHold(el, h), d);
+    preload(el, h);
+    h.timer = setTimeout(() => fakeDone(el, h), d);
+  }
+
+  // Real loading behind the fake hold (owner report 2026-12-09, "frozen video"). Holding play()
+  // used to hold the real loading too: after the fake wait the video often still had to load,
+  // so the owner saw a frozen first frame for a few more seconds (fake wait + real wait). Now
+  // the real play() starts with the hold, at playbackRate 0: data buffers, nothing advances, no
+  // sound, and no 'pause' event ever fires (DESIGN.md principle 2; never pause() for this). The
+  // video stays hidden (CSS) under the loading overlay. When the fake hold ends, a video that
+  // can play is released at once; otherwise the same overlay simply stays until it can (or
+  // REAL_LOAD_CAP_MS later, so nothing can hang). Net wait = max(fake, real), never the sum.
+  // Safety net (can't be verified off the phone): if a capped wait ends with no data at all
+  // (readyState < HAVE_CURRENT_DATA), this device evidently doesn't load at rate 0. Then the
+  // preload is off for the rest of this page session (memory only, not saved) and every later
+  // hold behaves exactly as before: the real play() at release, no waiting.
+  const REAL_LOAD_CAP_MS = 8000;
+  const HAVE_CURRENT_DATA = 2, HAVE_FUTURE_DATA = 3;
+  let preloadOff = false;
+  const canPlayNow = (el) => { try { return el.readyState >= HAVE_FUTURE_DATA; } catch (_) { return true; } };
+  // Gives the element back its own playback rate (the one it had before the hold).
+  function restoreRate(el, h) {
+    if (!h.rateSet) return;
+    h.rateSet = false;
+    try { el.playbackRate = h.prevRate || 1; } catch (_) {}
+  }
+  // Starts (or, after a source change, restarts) the real play() at rate 0. If rate 0 is refused
+  // or the play() is rejected, the hold carries on as before: the real play() at release.
+  function preload(el, h) {
+    try {
+      if (preloadOff) { h.preload = false; return; } // see REAL_LOAD_CAP_MS
+      const n = (h.pre = (h.pre || 0) + 1);
+      if (!h.rateSet) {
+        // A stall left over from the element's previous source: its rate is ours now.
+        h.prevRate = el.__frStalling ? (el.__frPrevRate || 1) : (el.playbackRate || 1);
+        el.__frStalling = false;
+        el.__frStallPaused = false;
+      }
+      try { el.playbackRate = 0; } catch (_) {}
+      if (el.playbackRate !== 0) {
+        h.preload = false;
+        try { el.playbackRate = h.prevRate || 1; } catch (_) {}
+        log('hold #' + h.id, 'preload skipped: playbackRate 0 refused');
+        return;
+      }
+      h.rateSet = true;
+      h.preload = true;
+      let p;
+      try { p = origPlay.call(el); } catch (e) { p = Promise.reject(e); }
+      Promise.resolve(p).catch((e) => {
+        try {
+          if (el.__frHold !== h || h.pre !== n) return; // a newer attempt, or the hold is over
+          h.preload = false;
+          restoreRate(el, h);
+          log('hold #' + h.id, 'preload play() rejected', (e && e.name) + ', loading starts at release');
+          if (h.real) releaseHold(el, h); // the fake hold is already over: release as before
+        } catch (_) {}
+      });
+    } catch (_) { h.preload = false; }
+  }
+  // The fake hold is over. Release now if the video can play (or nothing was preloading);
+  // otherwise keep the overlay and wait for the real video.
+  function fakeDone(el, h) {
+    try {
+      if (el.__frHold !== h) return;
+      if (!h.preload || preloadOff || !el.isConnected || !stillThere(h) || canPlayNow(el)) { releaseHold(el, h); return; }
+      h.real = now();
+      log('hold #' + h.id, 'fake done, waiting for the video (readyState ' + el.readyState + ')');
+      const t0 = el.currentTime;
+      const ready = (why) => {
+        if (el.__frHold !== h) { stopWait(h); return; }
+        log('hold #' + h.id, 'released after real load +' + Math.round(now() - h.real) + ' ms (' + why + ')');
+        releaseHold(el, h);
+      };
+      const onEv = (e) => {
+        try {
+          if (e.type === 'timeupdate' ? el.currentTime > t0 : canPlayNow(el)) ready(e.type);
+        } catch (_) {}
+      };
+      const evs = ['canplay', 'canplaythrough', 'playing', 'timeupdate'];
+      for (const t of evs) el.addEventListener(t, onEv);
+      // Removal / navigation fire no media event: look every 250 ms (also catches a missed event).
+      const poll = setInterval(() => {
+        try {
+          if (el.__frHold !== h) { stopWait(h); return; }
+          if (!el.isConnected || !stillThere(h)) { releaseHold(el, h); return; }
+          if (canPlayNow(el)) ready('readyState ' + el.readyState);
+        } catch (_) {}
+      }, 250);
+      const cap = setTimeout(() => {
+        try {
+          if (el.__frHold !== h) { stopWait(h); return; }
+          log('hold #' + h.id, 'video still not ready ' + REAL_LOAD_CAP_MS + ' ms after the fake hold (readyState ' +
+            el.readyState + '), released anyway');
+          if (!preloadOff && el.readyState < HAVE_CURRENT_DATA) {
+            preloadOff = true;
+            log('preload: video did not load at playbackRate 0 on this device, falling back to play-at-release');
+          }
+          releaseHold(el, h);
+        } catch (_) {}
+      }, REAL_LOAD_CAP_MS);
+      h.stopWait = () => {
+        for (const t of evs) { try { el.removeEventListener(t, onEv); } catch (_) {} }
+        clearInterval(poll);
+        clearTimeout(cap);
+      };
+    } catch (e) {
+      log('hold #' + h.id, 'wait error', e && e.message);
+      releaseHold(el, h);
+    }
+  }
+  function stopWait(h) {
+    try { if (h.stopWait) { const f = h.stopWait; h.stopWait = null; f(); } } catch (_) {}
+  }
+  // A hold that ends without playing: the preloading play() must not carry on behind it
+  // (the caller was told the play failed, so it believes the video is paused).
+  function endPreload(el, h) {
+    try { if (h.rateSet && !el.paused) origPause.call(el); } catch (_) {}
+    restoreRate(el, h);
   }
   function cancelHold(el, why) {
     const h = el.__frHold;
     if (!h) return;
     el.__frHold = null;
     clearTimeout(h.timer);
+    stopWait(h);
+    restoreRate(el, h); // pause() itself follows (MP.pause)
     hideOverlay(el);
     log('hold #' + h.id, 'cancelled:', why);
     h.reject(abortError('a call to ' + why));
@@ -1241,7 +1389,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     try {
       if (el.__frHold !== h) return;
       el.__frHold = null;
+      clearTimeout(h.timer);
+      stopWait(h);
       if (!el.isConnected) {
+        endPreload(el, h);
         hideOverlay(el);
         log('hold #' + h.id, 'ended: element removed, not played');
         h.reject(abortError('removal of the video'));
@@ -1250,6 +1401,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // Instagram is a SPA: the element can outlive a navigation. A hold started on one surface
       // never plays on another (e.g. a feed tap hold ending after a jump to DMs).
       if (!stillThere(h)) {
+        endPreload(el, h);
         hideOverlay(el);
         log('hold #' + h.id, 'ended: left the', h.surface, 'surface (now', (surface() || 'none') + '), not played');
         h.reject(abortError('leaving the page'));
@@ -1257,6 +1409,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       }
       const src = srcOf(el);
       released.set(el, src);
+      restoreRate(el, h);
       el.setAttribute('data-fr-ok', '');
       hideOverlay(el);
       const where = onScreen(el) ? 'on screen' : 'off screen';
@@ -1271,16 +1424,19 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         .then(() => {
           log('hold #' + h.id, 'released: playing,', where);
           h.resolve();
+          countReel(el);
           lateAudio(el);
           scheduleStall(el);
           watchdog(el, h, src);
         }, (e) => {
           log('hold #' + h.id, 'released: play() failed', e && e.name);
+          // The caller is told it failed: a preloaded element must not play on behind its back.
+          try { if (current() && !el.paused) origPause.call(el); } catch (_) {}
           h.reject(e);
         });
     } catch (e) {
       log('hold #' + h.id, 'release error', e && e.message);
-      try { el.setAttribute('data-fr-ok', ''); hideOverlay(el); h.resolve(origPlay.call(el)); } catch (_) {}
+      try { restoreRate(el, h); el.setAttribute('data-fr-ok', ''); hideOverlay(el); h.resolve(origPlay.call(el)); } catch (_) {}
     }
   }
   // Video friction still applies, on the surface the hold started on.
@@ -1328,7 +1484,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         }
         const h = el.__frHold;
         if (h) {
-          if (h.src !== src) { log('hold #' + h.id, 'source changed during the hold', tail(src)); h.src = src; }
+          if (h.src !== src) {
+            log('hold #' + h.id, 'source changed during the hold', tail(src));
+            h.src = src;
+            if (h.timed) preload(el, h); // the new source loads behind the hold too
+          }
           if (h.waiting && tappedRecently(el)) timeHold(el, h, T.feedTapHold, 'feed tap');
           return h.promise;
         }
@@ -1357,6 +1517,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         const el = e.target;
         if (!ACTIVE || !(el instanceof HTMLMediaElement) || !videoSurface()) return;
         if (released.get(el) === srcOf(el) || el.__frHold) return;
+        // Paused by now: nothing is playing, so there is nothing to hold. (E.g. the 'play' of a
+        // hold's rate-0 preload arriving after a pause() cancelled that hold: holding it again
+        // would start a video Instagram had just paused.)
+        if (el.paused) return;
         if (!tapMode() && !EFFECTS.videoStart) return;
         el.pause();
         const p = el.play();
@@ -1449,6 +1613,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   function stall(el, tok, key) {
     try {
       if (el.__frTok !== tok || srcOf(el) !== key) return;
+      if (el.__frHold) return; // a loading hold owns the element (and its rate-0 preload)
       if (!el.isConnected || el.paused || el.ended || !videoSurface()) return;
       el.__frPrevRate = el.playbackRate || 1;
       el.__frStalling = true;
@@ -1459,10 +1624,15 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       const d = delay(T.stall);
       log('stall', d | 0);
       setTimeout(() => {
-        if (el.__frTok !== tok) return; // user paused or video changed; pause() cleaned up
-        endStall(el);
-        hideOverlay(el);
-        scheduleStall(el);
+        try {
+          if (el.__frTok !== tok) return; // user paused or video changed; pause() cleaned up
+          // A hold started meanwhile owns the overlay and the rate: leave both alone. (A new hold
+          // bumps __frTok too; this is the second line of defence.)
+          if (el.__frHold) return;
+          endStall(el);
+          hideOverlay(el);
+          scheduleStall(el);
+        } catch (_) {}
       }, d);
     } catch (_) {}
   }
@@ -1738,17 +1908,21 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   }, true);
 
   // ------------------------------------------------------- reels counter
-  // Counts distinct reels that actually started playing (on ON and OFF days alike).
+  // Counts distinct reels that actually started playing (on ON and OFF days alike). A held
+  // video's 'playing' comes from its rate-0 preload (nothing on screen yet): it is counted when
+  // its hold releases it instead, so a reel skipped during its loading hold isn't counted.
   const counted = new WeakMap();
-  document.addEventListener('playing', (e) => {
+  function countReel(el) {
     try {
-      const el = e.target;
       if (!(el instanceof HTMLMediaElement) || surface() !== 'reels') return;
       const k = el.currentSrc || el.src || '';
       if (counted.get(el) === k) return;
       counted.set(el, k);
       s.reels = (s.reels || 0) + 1;
     } catch (_) {}
+  }
+  document.addEventListener('playing', (e) => {
+    try { if (!e.target.__frHold) countReel(e.target); } catch (_) {}
   }, true);
 
   // ---------------------------------------------------------- stats panel
@@ -2196,7 +2370,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   //     status: effectiveConfig() (what Copy gives), logs: [log lines, oldest first] (what Log
   //     gives), layout: layoutProbe() (what Layout gives), trimmed?: true }
   // Each part that throws becomes { error: message }; the report still goes. Over REPORT_MAX
-  // characters of JSON, layout.fixed / layout.dialogs are cut from the end, then logs from the
+  // characters of JSON, layout.fixed / .dialogs / .inputs are cut from the end, then logs from the
   // oldest, and trimmed: true is set.
   const REPORT_MAX = 200 * 1024;
   function buildReport() {
@@ -2210,7 +2384,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       if (big()) {
         r.trimmed = true;
         const L = r.layout || {};
-        for (const k of ['fixed', 'dialogs']) while (Array.isArray(L[k]) && L[k].length && big()) L[k].pop();
+        for (const k of ['fixed', 'dialogs', 'inputs']) while (Array.isArray(L[k]) && L[k].length && big()) L[k].pop();
         while (Array.isArray(r.logs) && r.logs.length && big()) r.logs.shift();
       }
     } catch (_) {}
