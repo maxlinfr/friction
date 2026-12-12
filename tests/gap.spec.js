@@ -459,8 +459,7 @@ test('DM thread: while typing, a page scroll is reset to the top', async ({ ig, 
     t.focus();
     window.scrollTo(0, 300);
   });
-  await ig.runFor(200);
-  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await expect.poll(async () => { await ig.runFor(50); return page.evaluate(() => scrollY); }).toBe(0);
   expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/dm: page scroll 300 reset to 0 while typing/);
 });
 
@@ -506,8 +505,7 @@ test('DM thread: the page itself can never scroll, even while it is taller than 
   expect(await page.evaluate(() => document.documentElement.hasAttribute('data-fr-nopage'))).toBe(true);
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe('hidden'); // no finger scroll
   await page.evaluate(() => window.scrollTo(0, 300)); // and any other page scroll is reset
-  await ig.runFor(200);
-  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await expect.poll(async () => { await ig.runFor(50); return page.evaluate(() => scrollY); }).toBe(0);
   await page.evaluate(() => history.pushState(null, '', '/someuser/'));
   await ig.runFor(1100);
   expect(await page.evaluate(() => document.documentElement.hasAttribute('data-fr-nopage'))).toBe(false);

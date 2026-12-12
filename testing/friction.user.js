@@ -869,7 +869,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // 465 tall). That leftover scroll put the caret at the top of the screen and, when the keyboard
   // closed, carried the header down. The thread page never scrolls itself, so while a text box is
   // focused there the page is kept at the top.
-  let dmPinLogged = 0, dmPinRaf = 0;
+  let dmPinLogged = 0;
   function pinDmScroll() {
     try {
       if (!location.pathname.startsWith('/direct/t/') || document.documentElement.hasAttribute('data-fr-kb')) return;
@@ -878,16 +878,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // The thread's page never scrolls (data-fr-nopage): any page scroll goes, typing or not.
       if (!typing && !document.documentElement.hasAttribute('data-fr-nopage')) return;
       if (scrollY <= 0 && scrollX <= 0) return;
-      if (dmPinRaf) return;
-      dmPinRaf = requestAnimationFrame(() => {
-        dmPinRaf = 0;
-        try {
-          const y = Math.round(scrollY);
-          if (y <= 0) return;
-          window.scrollTo(0, 0);
-          if (now() - dmPinLogged > 5000) { dmPinLogged = now(); log('dm: page scroll ' + y + ' reset to 0 while typing'); }
-        } catch (_) {}
-      });
+      const y = Math.round(scrollY);
+      window.scrollTo(0, 0);
+      if (now() - dmPinLogged > 5000) { dmPinLogged = now(); log('dm: page scroll ' + y + ' reset to 0' + (typing ? ' while typing' : '')); }
     } catch (_) {}
   }
   addEventListener('scroll', pinDmScroll, { passive: true });
