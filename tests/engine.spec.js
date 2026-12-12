@@ -275,7 +275,7 @@ test.describe('never slowed', () => {
   const SURFACES = {
     '/reels/': [true, true],
     '/reel/C0ffee123/': [true, true],
-    '/': [true, true], // feed: held like Reels (tap-to-play is off by default since 2026-12-10)
+    '/': [false, true], // feed: no video friction (owner 2026-12-12), load-more still held
     '/explore/': [false, true],
     '/direct/inbox/': [false, false],
     '/direct/t/1234567890/': [false, false],

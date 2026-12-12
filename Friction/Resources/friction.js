@@ -860,7 +860,9 @@
     try {
       if (!location.pathname.startsWith('/direct/t/') || document.documentElement.hasAttribute('data-fr-kb')) return;
       const a = document.activeElement;
-      if (!a || !(a.matches('textarea,input,[contenteditable="true"],[role="textbox"]')) || a.closest('[data-fr-tune]')) return;
+      const typing = !!a && a.matches('textarea,input,[contenteditable="true"],[role="textbox"]') && !a.closest('[data-fr-tune]');
+      // The thread's page never scrolls (data-fr-nopage): any page scroll goes, typing or not.
+      if (!typing && !document.documentElement.hasAttribute('data-fr-nopage')) return;
       if (scrollY <= 0 && scrollX <= 0) return;
       if (dmPinRaf) return;
       dmPinRaf = requestAnimationFrame(() => {
@@ -875,6 +877,27 @@
     } catch (_) {}
   }
   addEventListener('scroll', pinDmScroll, { passive: true });
+  // DM thread: a tap on the chat above the text box closes the keyboard, like the app (owner
+  // 2026-12-12). Only a tap (not a scroll of the chat), never on a control or another text box.
+  let dmDown = null;
+  document.addEventListener('pointerdown', (e) => {
+    try { dmDown = e.isTrusted && e.isPrimary ? { x: e.clientX, y: e.clientY, at: now() } : null; } catch (_) {}
+  }, true);
+  document.addEventListener('pointerup', (e) => {
+    try {
+      const d = dmDown;
+      dmDown = null;
+      if (!d || !e.isTrusted || !location.pathname.startsWith('/direct/t/')) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10 || now() - d.at > 500) return;
+      const a = document.activeElement;
+      if (!a || !a.matches('textarea,input,[contenteditable="true"],[role="textbox"]') || a.closest('[data-fr-tune]')) return;
+      const t = e.target;
+      if (!(t instanceof Element) || t.closest('textarea,input,[contenteditable="true"],[role="textbox"],button,[role="button"],a,[data-fr-tune]')) return;
+      if (e.clientY >= a.getBoundingClientRect().top - 8) return; // at or below the text box: the composer
+      a.blur();
+      log('dm: keyboard closed by a tap on the chat');
+    } catch (_) {}
+  }, true);
   try { if (window.visualViewport) visualViewport.addEventListener('resize', pinDmScroll); } catch (_) {}
   // For the Log: what the page sees when a text box is focused (keyboard opening) on a DM page.
   document.addEventListener('focusin', (e) => {
@@ -941,6 +964,7 @@
   // comment" box at the bottom). The box's branch is lifted above the covering sibling. Only boxes
   // about comments, only when something else is on top at their centre; never on DMs.
   const COMMENT_BOX = /comment/i;
+  let liftAncLogged = false;
   function liftCommentBox() {
     if (!document.body || NAG_NEVER.test(location.pathname) || typeof document.elementFromPoint !== 'function') return;
     for (const e of document.querySelectorAll('textarea,input[type="text"],[contenteditable="true"],[role="textbox"]')) {
@@ -950,7 +974,11 @@
       const r = e.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= innerHeight) continue;
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (!top || top === e || e.contains(top) || top.contains(e)) continue;
+      if (!top || top === e || e.contains(top)) continue;
+      if (top.contains(e)) { // its own ancestor is what's hit there: hidden some other way (see Report)
+        if (!liftAncLogged) { liftAncLogged = true; log('comment box: its ancestor', describeShort(top), 'is on top at its centre, not lifted'); }
+        continue;
+      }
       // The ancestor of the box whose parent also holds the covering element: lift that branch.
       let a = e;
       while (a.parentElement && a.parentElement !== document.body && !a.parentElement.contains(top)) a = a.parentElement;
@@ -998,6 +1026,14 @@
         if (fx.querySelector('input,textarea,[contenteditable]')) continue;
         fx.setAttribute('data-fr-nagbar', '');
         log('app banner hidden:', JSON.stringify(text), JSON.stringify(rectOf(fx)));
+        // Also press its own close button once, so Instagram dismisses it for real (owner
+        // 2026-12-12: hidden only, it still flashed for a frame on each page change).
+        try {
+          const x = fx.querySelector('[aria-label="Close"],[aria-label="Dismiss"],[aria-label="close"]');
+          const btn = x && (x.closest('button,[role="button"]') || x);
+          if (btn && fx.contains(btn) && typeof btn.click === 'function') { btn.click(); log('app banner closed via its close button'); }
+          else if (btn) { btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); log('app banner closed via its close button'); }
+        } catch (_) {}
       }
     }
   }
@@ -1304,6 +1340,31 @@
             const cs = getComputedStyle(e);
             d.look = { color: cs.color, bg: cs.backgroundColor, opacity: cs.opacity, visibility: cs.visibility,
               transform: cs.transform === 'none' ? undefined : cs.transform };
+            // Report #9 follow-up: everything stacked at its centre, top first, and every ancestor
+            // style that could hide or clip it (the lift didn't help, so the cause is elsewhere).
+            if (d.inView && typeof document.elementsFromPoint === 'function') {
+              d.stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).slice(0, 8).map((n) => {
+                const c = getComputedStyle(n);
+                return describeShort(n) + ' ' + c.position + (c.zIndex !== 'auto' ? ' z' + c.zIndex : '') +
+                  (n === e ? ' <-- the box' : n.contains(e) ? ' (ancestor)' : '');
+              });
+            }
+            d.chain = [];
+            for (let n = e, i = 0; n && n !== document.documentElement && i < 20; n = n.parentElement, i++) {
+              const c = getComputedStyle(n), r2 = n.getBoundingClientRect(), x = {};
+              if (c.opacity !== '1') x.opacity = c.opacity;
+              if (c.visibility !== 'visible') x.visibility = c.visibility;
+              if (c.clipPath && c.clipPath !== 'none') x.clipPath = c.clipPath;
+              const mask = c.webkitMaskImage || c.maskImage;
+              if (mask && mask !== 'none') x.mask = String(mask).slice(0, 40);
+              if (c.overflow !== 'visible') x.overflow = c.overflow;
+              if (c.transform !== 'none') x.transform = c.transform;
+              if (c.position !== 'static') x.pos = c.position;
+              if (c.zIndex !== 'auto') x.z = c.zIndex;
+              if (c.pointerEvents === 'none') x.pe = 'none';
+              if (c.contentVisibility && c.contentVisibility !== 'visible') x.cv = c.contentVisibility;
+              if (Object.keys(x).length) d.chain.push(Object.assign({ up: i, n: describeShort(n), rect: [Math.round(r2.top), Math.round(r2.bottom)] }, x));
+            }
           } catch (_) {}
           return d;
         });

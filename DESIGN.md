@@ -50,6 +50,8 @@ principle 4's "grows with time on the surface".
   tap pauses a feed video, so it took several taps to play. Feed videos now autoplay through the
   normal loading hold, like Reels. Tap-to-play is still in the tuning panel ("Feed: no autoplay"),
   off by default.
+- **No video friction on the feed, for now** (owner 2026-12-12): feed videos play straight away,
+  with no loading hold or buffering. Reels keep it. Load-more holds on the feed stay.
 - **The loading overlay covers only the video's visible area,** never the rest of the post.
 - **Scrolling back is free.** A reel or feed video you've already watched plays straight away when you
   scroll back to it, like cached content on a slow connection. Friction targets *new* content;

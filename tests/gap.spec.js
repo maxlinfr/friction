@@ -462,10 +462,6 @@ test('DM thread: while typing, a page scroll is reset to the top', async ({ ig, 
   await ig.runFor(200);
   expect(await page.evaluate(() => scrollY)).toBe(0);
   expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/dm: page scroll 300 reset to 0 while typing/);
-  // Not typing: the page is left alone.
-  await page.evaluate(() => { document.getElementById('msg').blur(); window.scrollTo(0, 300); });
-  await ig.runFor(200);
-  expect(await page.evaluate(() => scrollY)).toBe(300);
 });
 
 // Reports #3, #5, #9: in the Reels comments sheet, Instagram's comment list (a positioned layer laid
@@ -498,4 +494,21 @@ test('a comment box covered by the comment list is lifted on top; other text box
   expect(await centre()).toBe('cbox');
   expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/comment box lifted above div -> now on top/);
   expect(await page.evaluate(() => document.getElementById('list').style.zIndex)).toBe('');
+});
+
+// Owner 2026-12-12: the page scroll still showed in a DM thread while it loaded (page taller than
+// the screen for a moment). A DM thread's page never scrolls; other pages are untouched.
+test('DM thread: the page itself can never scroll, even while it is taller than the screen', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/');
+  await build(page, 'dm');
+  await page.evaluate(() => { document.body.appendChild(document.createElement('div')).style.height = '2000px'; });
+  await ig.runFor(1100);
+  expect(await page.evaluate(() => document.documentElement.hasAttribute('data-fr-nopage'))).toBe(true);
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe('hidden'); // no finger scroll
+  await page.evaluate(() => window.scrollTo(0, 300)); // and any other page scroll is reset
+  await ig.runFor(200);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await page.evaluate(() => history.pushState(null, '', '/someuser/'));
+  await ig.runFor(1100);
+  expect(await page.evaluate(() => document.documentElement.hasAttribute('data-fr-nopage'))).toBe(false);
 });

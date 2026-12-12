@@ -256,14 +256,11 @@ test.describe('feed: tap to play', () => {
     expect(r[1].v).toBe(1);
   });
 
-  test('default (tap-to-play off, report #7): the feed is held like Reels, video visible under the overlay', async ({ ig, page }) => {
+  test('default: feed videos play straight away, no video friction on the feed (owner 2026-12-12)', async ({ ig, page }) => {
     await ig.open('/');
-    expect(await ig.videoSurfaceAttr()).toBe(false);
-    expect(await ig.opacity('v1')).toBe('1');
     await ig.play('v1');
-    expect(await ig.overlays()).toHaveLength(1);
-    await ig.runUntilReleased('v1');
     await expect.poll(() => ig.playState('v1')).toBe('resolved');
+    expect(await ig.overlays()).toEqual([]);
   });
 
   test('OFF day: feed videos autoplay normally', async ({ ig, page }) => {

@@ -292,6 +292,7 @@ test('the "Use the app" bar is hidden even when its close icon has a text label'
   await page.evaluate(buildBars);
   await page.evaluate(() => { document.getElementById('reelbox').style.display = 'none'; });
   await ig.runFor(1500);
+  await page.evaluate(() => { window.__closedN = 0; document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('#nagbar [role=button]')) window.__closedN++; }, true); });
   await addBar(page, 'nagbar', 'Use the app', 90);
   await page.evaluate(() => {
     const t = document.createElementNS('http://www.w3.org/2000/svg', 'title');
@@ -300,4 +301,5 @@ test('the "Use the app" bar is hidden even when its close icon has a text label'
   });
   await ig.runFor(1100);
   expect(await shown(page, 'nagbar')).toBe(false);
+  expect(await page.evaluate(() => window.__closedN)).toBe(1); // its own close button pressed once (owner 2026-12-12)
 });
