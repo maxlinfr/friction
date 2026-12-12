@@ -19,7 +19,7 @@ them. Changing one is a conversation with the owner, not an implementation detai
    loading hold. On Reels the video stays visible: its frozen first frame under our loading overlay
    is the loading screen (owner decision 2026-12-09; hiding it showed Instagram's thumbnail and then
    a blank). When the hold ends, the video plays at once: the real loading happened behind the
-   overlay. On the feed, a video shows its thumbnail and waits for a tap (see "Decided 2026-12-01").
+   overlay. The feed works the same way (tap-to-play was dropped on 2026-12-10, see below).
 
 ## Prospective: friction redesign (agreed direction, not implemented)
 The current engine still uses the time-based ramp above. This is where it's heading. The numbers
@@ -46,9 +46,10 @@ principle 4's "grows with time on the surface".
    - Beta only, after testing with others: temporary quality dips, and staggered Explore thumbnails.
 
 **Decided 2026-12-01, being built in the current round**
-- **Feed videos are tap-to-play.** On the feed, a video shows its thumbnail and doesn't autoplay.
-  Tapping it starts a short loading hold (tint + spinner), then it plays. This is a deliberate,
-  feed-only exception to principle 2: a feed video sits still until tapped. Reels are unchanged.
+- ~~**Feed videos are tap-to-play.**~~ **Dropped 2026-12-10 (owner, report #7):** Instagram's own
+  tap pauses a feed video, so it took several taps to play. Feed videos now autoplay through the
+  normal loading hold, like Reels. Tap-to-play is still in the tuning panel ("Feed: no autoplay"),
+  off by default.
 - **The loading overlay covers only the video's visible area,** never the rest of the post.
 - **Scrolling back is free.** A reel or feed video you've already watched plays straight away when you
   scroll back to it, like cached content on a slow connection. Friction targets *new* content;
@@ -90,7 +91,7 @@ principle 4's "grows with time on the surface".
     touched. Swiping between reels is untouched.
   - The pause is the user's own, so our overlay is a paused state on purpose (principle 2 is about
     friction). It ends when the reel changes or scrolls away.
-  - Reels only, for now; feed videos keep tap-to-play. Styling, not friction: every day and
+  - Reels only, for now. Styling, not friction: every day and
     intensity, and it can be switched off in the tuning panel.
 - **Developer tools, for dev builds only:** a "Live engine" switch, so the engine updates from GitHub
   without re-sideloading, and an on-phone tuning panel. Both must be removed for TestFlight and the

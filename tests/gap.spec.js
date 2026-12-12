@@ -424,3 +424,78 @@ test('env() inset missing: the app\'s native inset (__friction.setSafeTop) is us
   expect(await gapAttr(page)).toBe(true);
   expect((await rect(page, 'hdr')).top).toBe(SAT);
 });
+
+// Report #6 (2026-12-10): a reel opened from a DM showed its close button inside the inset
+// (24 px at top 33 px), under the strip: no way out. Small controls there move down by the inset.
+test('a small control Instagram placed inside the inset (a close button) moves below it', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/');
+  await build(page, 'dm');
+  await page.evaluate(() => {
+    const x = document.createElement('div');
+    x.id = 'closex';
+    x.setAttribute('role', 'button');
+    x.style.cssText = 'position:fixed;left:16px;top:33px;width:24px;height:24px;background:#fff;z-index:1';
+    document.body.appendChild(x);
+  });
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  expect((await rect(page, 'closex')).top).toBe(33 + SAT);
+  expect(await page.evaluate(() => document.getElementById('closex').getAttribute('data-fr-top'))).toBe('nudge');
+  // On top at its centre now (the strip no longer covers it).
+  expect(await page.evaluate(() => document.elementFromPoint(28, 33 + 62 + 12).id)).toBe('closex');
+});
+
+// Report #10 (2026-12-10): with the keyboard up in a DM thread, iOS still scrolled the page (the
+// caret ended at the top, and the header dropped when the keyboard closed). Kept at the top.
+test('DM thread: while typing, a page scroll is reset to the top', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/');
+  await build(page, 'dm');
+  await page.evaluate(() => {
+    const pad = document.body.appendChild(document.createElement('div'));
+    pad.style.height = '2000px'; // something iOS could scroll
+    const t = document.body.appendChild(document.createElement('textarea'));
+    t.id = 'msg';
+    t.style.cssText = 'position:fixed;left:0;bottom:0;width:200px;height:30px';
+    t.focus();
+    window.scrollTo(0, 300);
+  });
+  await ig.runFor(200);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/dm: page scroll 300 reset to 0 while typing/);
+  // Not typing: the page is left alone.
+  await page.evaluate(() => { document.getElementById('msg').blur(); window.scrollTo(0, 300); });
+  await ig.runFor(200);
+  expect(await page.evaluate(() => scrollY)).toBe(300);
+});
+
+// Reports #3, #5, #9: in the Reels comments sheet, Instagram's comment list (a positioned layer laid
+// out a screen tall) was drawn over the "Add a comment" box. The box's branch is lifted above it.
+test('a comment box covered by the comment list is lifted on top; other text boxes are left alone', async ({ ig, page }) => {
+  await ig.open('/reels/');
+  await page.evaluate(() => {
+    const sheet = document.body.appendChild(document.createElement('div'));
+    sheet.style.cssText = 'position:fixed;left:0;right:0;top:150px;bottom:0;background:#222';
+    const composer = sheet.appendChild(document.createElement('div'));
+    composer.id = 'composer';
+    composer.style.cssText = 'position:absolute;left:0;right:0;bottom:20px;height:40px';
+    const t = composer.appendChild(document.createElement('textarea'));
+    t.id = 'cbox';
+    t.setAttribute('aria-label', 'Add a comment…');
+    t.style.cssText = 'width:300px;height:18px';
+    const list = sheet.appendChild(document.createElement('div'));
+    list.id = 'list';
+    list.style.cssText = 'position:relative;height:2000px;background:#333'; // later sibling, on top
+    const other = list.appendChild(document.createElement('input'));
+    other.id = 'other';
+    other.setAttribute('aria-label', 'Search');
+  });
+  const centre = () => page.evaluate(() => {
+    const r = document.getElementById('cbox').getBoundingClientRect();
+    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).id;
+  });
+  expect(await centre()).toBe('list'); // precondition: covered
+  await ig.runFor(1100);
+  expect(await centre()).toBe('cbox');
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/comment box lifted above div -> now on top/);
+  expect(await page.evaluate(() => document.getElementById('list').style.zIndex)).toBe('');
+});

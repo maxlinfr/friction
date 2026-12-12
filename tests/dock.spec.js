@@ -284,3 +284,20 @@ test('dock switched off in the tuning panel: Instagram\'s bars untouched', async
   expect(await css(page, '#tabbar', 'paddingBottom')).toBe('34px');
   expect(await css(page, '#tabbar', 'backgroundColor')).toBe('rgb(255, 255, 255)');
 });
+
+// Report #11 (2026-12-11): the bar was back. Its close icon carries a text label (an svg <title>),
+// so the bar's full text was "Use the appClose" and the exact match missed it.
+test('the "Use the app" bar is hidden even when its close icon has a text label', async ({ ig, page }) => {
+  await ig.open('/');
+  await page.evaluate(buildBars);
+  await page.evaluate(() => { document.getElementById('reelbox').style.display = 'none'; });
+  await ig.runFor(1500);
+  await addBar(page, 'nagbar', 'Use the app', 90);
+  await page.evaluate(() => {
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    t.textContent = 'Close';
+    document.querySelector('#nagbar svg').appendChild(t);
+  });
+  await ig.runFor(1100);
+  expect(await shown(page, 'nagbar')).toBe(false);
+});

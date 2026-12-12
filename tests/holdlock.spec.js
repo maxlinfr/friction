@@ -109,6 +109,30 @@ test.describe('loading hold: the video stays frozen and silent under the overlay
     expect(text).not.toMatch(/paused it instead/);
   });
 
+  // Report #7 (2026-12-10): Instagram read the rate (0, ours) and wrote it back; that was applied
+  // at release / cancel as its wish, leaving videos stuck at rate 0 (several taps to play).
+  test('(a) Instagram writing back the 0 it reads is ignored: the video plays at its old rate after the hold', async ({ ig, page }) => {
+    await ig.open('/reels/', OPTS);
+    await asInstagram(page, 'v1', { sound: true });
+    await page.evaluate(() => {
+      const v = document.getElementById('v1');
+      v.addEventListener('play', () => { v.playbackRate = v.playbackRate; }); // reads 0, writes 0
+    });
+    const c = await ig.play('v1');
+    await ig.runUntilReleased('v1');
+    await expect.poll(() => call(page, c)).toBe('resolved');
+    expect((await raw(page, 'v1')).rate).toBe(1);
+    const text = await logs(page);
+    expect(text).toMatch(/hold #1 preload: Instagram wrote back playbackRate=0 \(ours\), ignored/);
+    expect(text).not.toMatch(/applied what Instagram set during the hold: rate 0/);
+    // A cancelled hold (Instagram pauses it) doesn't leave it at 0 either.
+    await page.evaluate(() => { const v = document.getElementById('v2'); v.addEventListener('play', () => { v.playbackRate = v.playbackRate; }); });
+    await ig.play('v2');
+    await ig.runFor(100);
+    await page.evaluate(() => document.getElementById('v2').pause());
+    expect((await raw(page, 'v2')).rate).toBe(1);
+  });
+
   test('(a) the browser resets the rate to defaultPlaybackRate on play(): that is 0 during the hold', async ({ ig, page }) => {
     await ig.open('/reels/', OPTS);
     await asInstagram(page, 'v1');

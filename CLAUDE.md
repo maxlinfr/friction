@@ -74,9 +74,10 @@ DESIGN.md                          design + feel principles (agents check agains
 - Delays: `d = base · M · (1 + ALPHA·t) · ε`, ε lognormal with mean 1; `t` = minutes on friction
   surfaces this session. All tunables are in the `T` object; `ALPHA = 0.05`, `SIGMA = 0.4`.
 - Surfaces: `surface()` → 'reels' | 'explore' | 'feed' | null. Video friction only on reels + feed.
-- On Reels a held video stays visible but frozen (real play() at playbackRate 0) under the loading
-  overlay; it never advances before release. Only the feed without tap-to-play still hides videos
-  by CSS (`html[data-fr-v] video:not([data-fr-ok])`) until released.
+- A held video (Reels and feed) is never hidden: it stays visible but frozen under the loading
+  overlay (real play() at playbackRate 0, muted). During that preload, Instagram's writes to
+  playbackRate / defaultPlaybackRate / muted are recorded and applied at release (a 0 is never
+  applied), and a motion guard pauses it if it moves anyway. Feed tap-to-play is off by default.
 - Mid-video buffering uses `playbackRate = 0` (no 'pause' event → Instagram shows no paused UI).
 - Experiment mode (`experiment: true`): each day is ON/OFF via FNV hash of `id|date`; sessions logged
   to localStorage `__fr_log`; stats panel at `instagram.com/#friction`. analysis/summarize.py

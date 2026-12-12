@@ -66,7 +66,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     catch (_) { return {}; }
   };
   let tune = readTune();
-  // Per-effect switches (tuning panel only; every effect is on unless switched off there).
+  // Per-effect switches (tuning panel only). On by default, except those in EFFECT_OFF; the panel
+  // saves a switch only when it differs from its default.
   const EFFECTS = {};
   const EFFECT_NAMES = {
     videoStart: 'Loading hold before videos (Reels)',
@@ -82,7 +83,16 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     noBounce: 'UI: no page bounce on pages that don\'t scroll',
     doubleTap: 'UI: Reels taps like the app (tap = pause, double tap = like)',
   };
-  const applyEffects = () => { for (const k in EFFECT_NAMES) EFFECTS[k] = !(tune.effects && tune.effects[k] === false); };
+  // Feed tap-to-play: off by default (owner, report #7 2026-12-10: "remove the whole tap to play
+  // feature"). Instagram's own tap pauses the video, so it took several taps to play. Feed videos
+  // get the normal loading hold, like Reels.
+  const EFFECT_OFF = { feedTap: true };
+  const applyEffects = () => {
+    for (const k in EFFECT_NAMES) {
+      const v = tune.effects && tune.effects[k];
+      EFFECTS[k] = typeof v === 'boolean' ? v : !EFFECT_OFF[k];
+    }
+  };
   applyEffects();
   // UI size (tuning panel, owner 2026-12-09): Instagram's mobile site is denser than its app. A
   // scale above 100 % lays the page out narrower and zooms it to fit the screen, like Safari's
@@ -231,6 +241,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       applyVisuals();
       syncSurfaceAttr();
       dismissAppNag();
+      try { liftCommentBox(); } catch (_) {}
       syncBounce();
       if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
       ensureTuneButton();
@@ -368,10 +379,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     if (cssReady) return;
     const st = document.createElement('style');
     st.textContent = '@keyframes __frspin{to{transform:rotate(360deg)}}' +
-      // Feed without tap-to-play: a video stays invisible until friction releases it. (Reels: the
-      // video stays visible; its frozen first frame under the loading overlay is the loading
-      // screen, owner decision 2026-12-09. Hiding it showed Instagram's thumbnail, then a blank.)
-      'html[data-fr-v] video:not([data-fr-ok]){opacity:0 !important}' +
+      // (Videos are never hidden: the frozen first frame under the loading overlay is the loading
+      // screen, owner decision 2026-12-09. Hiding showed Instagram's thumbnail, then a blank.)
       // The "Use the app" bar above the tab bar (see hideAppBanner).
       '[data-fr-nagbar]{display:none !important}' +
       // A page that doesn't scroll itself (a DM chat, Reels) must not rubber-band as a whole (syncBounce).
@@ -381,15 +390,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   }
   try { ensureCss(); } catch (_) { document.addEventListener('DOMContentLoaded', () => { try { ensureCss(); } catch (_) {} }); }
 
-  // Keep <html data-fr-v> in sync: only on the feed without tap-to-play are videos hidden until
-  // released. With tap-to-play the thumbnail is the "tap me"; on Reels the frozen frame under the
-  // overlay is the loading screen.
+  // Surface-dependent UI, re-synced on every page change.
   function syncSurfaceAttr() {
-    try {
-      const s = surface();
-      document.documentElement.toggleAttribute('data-fr-v',
-        ACTIVE && s === 'feed' && !EFFECTS.feedTap);
-    } catch (_) {}
     syncDock();
     syncGap();
     syncSurfaceMsg();
@@ -622,6 +624,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         lastObs = t;
         syncDock(false);
         dismissAppNag();
+        try { liftCommentBox(); } catch (_) {}
       } catch (_) {}
     });
     dockObs.observe(document.body, { childList: true, subtree: true });
@@ -655,6 +658,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       G + 'body{padding-top:var(--fr-sat) !important;box-sizing:border-box !important}' +
       // A top bar (header, search bar) moves down.
       G + '[data-fr-top="top"]{top:var(--fr-sat) !important}' +
+      // A small control Instagram placed inside the inset keeps its own offset, below the inset.
+      G + '[data-fr-top="nudge"]{top:calc(var(--fr-top0) + var(--fr-sat)) !important}' +
       // A full-height layer (DM thread) is NOT moved or resized: Instagram sizes it itself (also for
       // the keyboard). Its content starts below the inset via a transparent top border inside its
       // own box (border-box), which also keeps Instagram's padding and its background under it.
@@ -708,6 +713,31 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
           added = true;
           log('gap: moved', full ? 'full-height' : 'top', n.tagName.toLowerCase(), JSON.stringify(rectOf(n)),
             'own padding-top', getComputedStyle(n).paddingTop);
+        }
+      }
+    }
+    // Small controls placed inside the inset (report #6: a shared reel's close button, 24 px at
+    // top 33 px, hidden under the strip): moved down by the inset, keeping their own top.
+    for (const fy of [0.4, 0.75]) {
+      for (const fx of [0.075, 0.5, 0.925]) {
+        for (const hit of document.elementsFromPoint(innerWidth * fx, gapPx * fy)) {
+          for (let n = hit; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+            if (seen.has(n)) break;
+            seen.add(n);
+            if (n.hasAttribute('data-fr-top')) break;
+            const cs = getComputedStyle(n);
+            if (cs.position !== 'fixed') continue;
+            if (n === tabBar || n.hasAttribute('data-fr-tabbar') || n.hasAttribute('data-fr-strip') ||
+              n.style.zIndex === '2147483646' || n.closest('[data-fr-tune],[data-fr-tapui]')) break;
+            const r = n.getBoundingClientRect();
+            if (r.top <= 1 || r.top >= gapPx || r.height <= 0 || r.height > 150 || r.width >= innerWidth * 0.9) break;
+            if (!/^-?[\d.]+px$/.test(cs.top) || inContainer(n)) break;
+            n.style.setProperty('--fr-top0', cs.top);
+            n.setAttribute('data-fr-top', 'nudge');
+            gapTagged.add(n);
+            log('gap: moved a control out of the inset', n.tagName.toLowerCase(), JSON.stringify(rectOf(n)), 'top', cs.top);
+            break;
+          }
         }
       }
     }
@@ -832,6 +862,32 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       }
     } catch (_) {}
   }
+  // DM thread, keyboard up: the app shrinks the web view above the keyboard (native resize), yet
+  // iOS still scrolls the page to show the caret (report #10: scrollY 387 with the view already
+  // 465 tall). That leftover scroll put the caret at the top of the screen and, when the keyboard
+  // closed, carried the header down. The thread page never scrolls itself, so while a text box is
+  // focused there the page is kept at the top.
+  let dmPinLogged = 0, dmPinRaf = 0;
+  function pinDmScroll() {
+    try {
+      if (!location.pathname.startsWith('/direct/t/') || document.documentElement.hasAttribute('data-fr-kb')) return;
+      const a = document.activeElement;
+      if (!a || !(a.matches('textarea,input,[contenteditable="true"],[role="textbox"]')) || a.closest('[data-fr-tune]')) return;
+      if (scrollY <= 0 && scrollX <= 0) return;
+      if (dmPinRaf) return;
+      dmPinRaf = requestAnimationFrame(() => {
+        dmPinRaf = 0;
+        try {
+          const y = Math.round(scrollY);
+          if (y <= 0) return;
+          window.scrollTo(0, 0);
+          if (now() - dmPinLogged > 5000) { dmPinLogged = now(); log('dm: page scroll ' + y + ' reset to 0 while typing'); }
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+  addEventListener('scroll', pinDmScroll, { passive: true });
+  try { if (window.visualViewport) visualViewport.addEventListener('resize', pinDmScroll); } catch (_) {}
   // For the Log: what the page sees when a text box is focused (keyboard opening) on a DM page.
   document.addEventListener('focusin', (e) => {
     try {
@@ -892,6 +948,40 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // only text is "Use the app" (report 2026-12-09). Found by position (what sits just above the tab
   // bar) and its exact text; hidden, not clicked, so nothing on Instagram's side is triggered.
   const NAG_BANNER = /^(use the app|open (the )?(instagram )?app|get the (instagram )?app|open instagram|switch to the app)$/i;
+  // A comment box that Instagram's own comment list is drawn over (reports #3, #5, #9: the Reels
+  // comments sheet's list is laid out a screen tall from its top, so it covers the "Add a
+  // comment" box at the bottom). The box's branch is lifted above the covering sibling. Only boxes
+  // about comments, only when something else is on top at their centre; never on DMs.
+  const COMMENT_BOX = /comment/i;
+  function liftCommentBox() {
+    if (!document.body || NAG_NEVER.test(location.pathname) || typeof document.elementFromPoint !== 'function') return;
+    for (const e of document.querySelectorAll('textarea,input[type="text"],[contenteditable="true"],[role="textbox"]')) {
+      if (e.__frLift) continue;
+      const label = String(e.getAttribute('aria-label') || '') + ' ' + String(e.getAttribute('placeholder') || '');
+      if (!COMMENT_BOX.test(label) || e.closest('[data-fr-tune]')) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= innerHeight) continue;
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!top || top === e || e.contains(top) || top.contains(e)) continue;
+      // The ancestor of the box whose parent also holds the covering element: lift that branch.
+      let a = e;
+      while (a.parentElement && a.parentElement !== document.body && !a.parentElement.contains(top)) a = a.parentElement;
+      if (!a.parentElement || a.parentElement === document.body || a.contains(top)) continue;
+      e.__frLift = true;
+      if (getComputedStyle(a).position === 'static') a.style.setProperty('position', 'relative', 'important');
+      a.style.setProperty('z-index', '3', 'important');
+      const now2 = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      log('comment box lifted above', describeShort(top), '->', now2 === e || (now2 && e.contains(now2)) ? 'now on top' : 'still covered by ' + describeShort(now2));
+    }
+  }
+  const describeShort = (n) => {
+    if (!(n instanceof Element)) return String(n);
+    let d = n.tagName.toLowerCase();
+    const c = String(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '').trim().split(/\s+/)[0];
+    if (c) d += '.' + c;
+    return d;
+  };
+  let nagMissLogged = false;
   function hideAppBanner() {
     if (!EFFECTS.appNag || !document.body || NAG_NEVER.test(location.pathname) || typeof document.elementsFromPoint !== 'function') return;
     const top = tabBar && tabBar.isConnected ? tabBar.getBoundingClientRect().top : innerHeight;
@@ -906,8 +996,17 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         if (fx === tabBar || fx.hasAttribute('data-fr-nagbar') || fx.closest('[data-fr-tune],[data-fr-strip]')) continue;
         const r = fx.getBoundingClientRect();
         if (r.width < innerWidth * 0.9 || r.height > 120 || r.height <= 0) continue;
-        const text = String(fx.textContent || '').replace(/\s+/g, ' ').trim();
-        if (text.length > 40 || !NAG_BANNER.test(text)) continue;
+        // What it shows (innerText: no hidden labels), with a close button's own label dropped
+        // (report #11: the bar read "Use the app" on screen but wasn't matched).
+        const shown = String(fx.innerText || fx.textContent || '').replace(/\s+/g, ' ').trim();
+        const text = shown.replace(/\s*\b(close|dismiss|not now|x|×)$/i, '');
+        if (text.length > 40 || !NAG_BANNER.test(text)) {
+          if (/\bapp\b/i.test(shown) && shown.length <= 60 && !nagMissLogged) {
+            nagMissLogged = true;
+            log('app banner candidate not matched:', JSON.stringify(shown), JSON.stringify(rectOf(fx)));
+          }
+          continue;
+        }
         if (fx.querySelector('input,textarea,[contenteditable]')) continue;
         fx.setAttribute('data-fr-nagbar', '');
         log('app banner hidden:', JSON.stringify(text), JSON.stringify(rectOf(fx)));
@@ -1304,6 +1403,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     if (!h || !h.rateSet) return false;
     const n = Number(v);
     if (!isFinite(n)) return false; // the browser's own setter throws, as usual
+    // 0 is our own value read back and written again (report #7: Instagram copies the rate it
+    // reads): never a wish, or the video would be left at rate 0 after the hold.
+    if (n === 0) { hlog(h, k + '0', 'preload: Instagram wrote back ' + k + '=0 (ours), ignored'); return true; }
     if (k === 'playbackRate') h.igRate = n; else h.igDefault = n;
     hlog(h, k, 'preload: Instagram set ' + k + '=' + n + ', held at 0 (applied at release)');
     return true;
@@ -1430,13 +1532,13 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     if (h.rateSet) {
       h.rateSet = false;
       if (h.igRate !== undefined) ig.push('rate ' + h.igRate);
-      try { setRate(el, h.igRate !== undefined ? h.igRate : (h.prevRate || 1)); } catch (_) {}
+      try { setRate(el, h.igRate > 0 ? h.igRate : (h.prevRate > 0 ? h.prevRate : 1)); } catch (_) {} // never left at 0
     }
     if (h.defaultSet) {
       h.defaultSet = false;
       if (h.igDefault !== undefined) ig.push('default rate ' + h.igDefault);
       const d = h.igDefault !== undefined ? h.igDefault : h.prevDefault;
-      try { rawSet(el, 'defaultPlaybackRate', finite(d) ? d : 1); } catch (_) {}
+      try { rawSet(el, 'defaultPlaybackRate', finite(d) && d > 0 ? d : 1); } catch (_) {}
     }
     if (h.muteSet) {
       h.muteSet = false;
@@ -2373,7 +2475,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     // the video muted, else the video (review 2026-12-09: a tap during a hold desynced the icon).
     const h = v.__frHold;
     const raw = h && h.muteSet ? !!(h.igMuted !== undefined ? h.igMuted : h.prevMuted) : !!rawGet(v, 'muted');
-    const what = 'tap: held-back muted=' + d.v + ' (' + d.type + (d.late ? ', after the tap' : '') + ')';
+    // upKept: our pointerup listener had already kept that finger-up from Instagram, so a write
+    // "during pointerup" then came from something we can't block (tells report #8's cause apart).
+    const what = 'tap: held-back muted=' + d.v + ' (' + d.type + (d.late ? ', after the tap' : '') +
+      (/^pointerup/.test(d.type) ? (g.upKept ? ', up kept from Instagram' : ', up NOT kept') : '') + ')';
     if (d.v === raw) { v.__frDefer = null; log(what, 'dropped (tap, no change)'); return; }
     if (g.replayed) { v.__frDefer = null; log(what, 'dropped (tap); Instagram\'s tap was already replayed once'); return; }
     g.replayed = true;
@@ -2557,11 +2662,19 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   addEventListener('pointerup', (e) => {
     try {
       if (!e.isTrusted || !tapOn()) return;
-      const g = tapG && e.pointerId === tapG.id ? tapG : null;
+      // Every primary down starts (or clears) tapG, so a primary up belongs to it even if its
+      // pointerId differs (report #8: Instagram still muted "during pointerup" after a tap, so
+      // that up reached it unmatched). Logged once if the ids ever differ.
+      const g = tapG && (e.pointerId === tapG.id || e.isPrimary) ? tapG : null;
+      if (g && e.pointerId !== g.id && !tapIdLogged) {
+        tapIdLogged = true;
+        log('tap: finger-up pointerId ' + e.pointerId + ' differs from its down (' + g.id + '), matched anyway');
+      }
       if (!g) { if (tapIsOurs(tapWhat(e))) e.stopImmediatePropagation(); return; }
-      if (tapDecide(g, e.clientX, e.clientY) || tapIsOurs(g)) e.stopImmediatePropagation();
+      if (tapDecide(g, e.clientX, e.clientY) || tapIsOurs(g)) { e.stopImmediatePropagation(); g.upKept = true; }
     } catch (_) {}
   }, { capture: true, passive: true });
+  let tapIdLogged = false;
   addEventListener('pointercancel', (e) => { // the browser took the touch for a scroll: Instagram's
     try {
       if (!e.isTrusted || !tapOn()) return;
@@ -2975,7 +3088,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       btn('Save', 'save', () => {
         const next = {}, bad = [];
         for (const [key, inp] of inputs) {
-          if (key.startsWith('effects.')) { if (!inp.checked) setPath(next, key, false); continue; }
+          if (key.startsWith('effects.')) { if (inp.checked !== !EFFECT_OFF[key.slice(8)]) setPath(next, key, inp.checked); continue; }
           if (key === 'uiScale') {
             if (inp.value.trim() === '') continue;
             const v = parseFloat(inp.value);

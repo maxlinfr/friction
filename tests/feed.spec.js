@@ -1,6 +1,7 @@
-// Feed tap-to-play (owner decision 2026-12-01): on the home feed, videos don't autoplay. They
-// show their thumbnail; a tap shows the loading overlay for a T.feedTapHold hold, then plays.
-// Reels keeps its own behaviour (hidden until released, held on Instagram's play()).
+// Feed tap-to-play (owner decision 2026-12-01; OFF by default since 2026-12-10, report #7: it took
+// several taps to play). Switched on in the tuning panel: on the home feed, videos don't autoplay.
+// They show their thumbnail; a tap shows the loading overlay for a T.feedTapHold hold, then plays.
+// By default the feed is held like Reels (the default test below).
 import { test, expect } from './helpers.js';
 
 const call = (page, i) => page.evaluate((i) => window.fx.callState(i), i);
@@ -22,9 +23,15 @@ const overlayBox = (page) => page.evaluate(() => {
   return { x: r.left, y: r.top, w: r.width, h: r.height };
 });
 
+/** Open options with tap-to-play switched on in the tuning panel (merged with `o`). */
+const TAP = (o = {}) => Object.assign({}, o, {
+  config: Object.assign({ tuning: true }, o.config || {}),
+  tune: Object.assign({}, o.tune || {}, { effects: Object.assign({ feedTap: true }, (o.tune && o.tune.effects) || {}) }),
+});
+
 test.describe('feed: tap to play', () => {
   test('a feed video stays visible and its autoplay is refused like a browser autoplay block', async ({ ig, page }) => {
-    await ig.open('/');
+    await ig.open('/', TAP());
     expect(await ig.videoSurfaceAttr()).toBe(false); // thumbnails are not hidden on the feed
     expect(await ig.opacity('v1')).toBe('1');
     const c = await ig.play('v1'); // Instagram's autoplay as the post scrolls into view
@@ -45,7 +52,7 @@ test.describe('feed: tap to play', () => {
   test('tap -> loading overlay -> plays after a feedTapHold hold; Instagram\'s play() from the tap resolves', async ({ ig, page }) => {
     // Stalls off: one can start 2.5 s after release (measured: 3 runs in 40 failed, before and after
     // the hold-lock change), and the end of this test looks 3 s after release for no overlay at all.
-    await ig.open('/', { config: { tuning: true }, tune: { effects: { stall: false } } });
+    await ig.open('/', TAP({ tune: { effects: { stall: false } } }));
     const { feedTapHold, loadingTint } = await ig.T();
     const auto = await ig.play('v1');
     await expect.poll(() => call(page, auto)).toBe('rejected:NotAllowedError');
@@ -75,7 +82,7 @@ test.describe('feed: tap to play', () => {
   });
 
   test('tap hold: a video still loading after the hold keeps its spinner until it can play (max(fake, real))', async ({ ig, page }) => {
-    await ig.open('/', { config: { intensity: 0.3 } });
+    await ig.open('/', TAP({ config: { intensity: 0.3 } }));
     const LOAD = 2500; // longer than any feed tap hold at intensity 0.3
     await page.evaluate((ms) => window.__media.loadIn('v1', ms), LOAD);
     await tap(page, '#v1');
@@ -98,7 +105,7 @@ test.describe('feed: tap to play', () => {
   });
 
   test('a tap on a video Instagram never asked to play also loads, then plays it', async ({ ig, page }) => {
-    await ig.open('/');
+    await ig.open('/', TAP());
     await tap(page, '#v2');
     expect(await ig.overlays()).toHaveLength(1);
     await ig.runUntilReleased('v2');
@@ -106,7 +113,7 @@ test.describe('feed: tap to play', () => {
   });
 
   test('Instagram\'s play() right after a tap (its own tap handler) is held, not blocked', async ({ ig, page }) => {
-    await ig.open('/');
+    await ig.open('/', TAP());
     await tap(page, '#v2');
     const c = await ig.play('v2');
     await ig.runUntilReleased('v2');
@@ -115,7 +122,7 @@ test.describe('feed: tap to play', () => {
   });
 
   test('a tap outside every video does nothing', async ({ ig, page }) => {
-    await ig.open('/');
+    await ig.open('/', TAP());
     const c = await ig.play('v1');
     await page.mouse.click(1000, 650);
     await ig.runFor(6000);
@@ -124,7 +131,7 @@ test.describe('feed: tap to play', () => {
   });
 
   test('a tap on Instagram\'s own layer over the video (same media box) counts as a video tap', async ({ ig, page }) => {
-    await ig.open('/');
+    await ig.open('/', TAP());
     expect(await page.evaluate(() => { const r = document.getElementById('clip3').getBoundingClientRect();
       return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).id; })).toBe('tap3'); // precondition
     await tap(page, '#v3');
@@ -163,7 +170,7 @@ test.describe('feed: tap to play', () => {
   };
   for (const [name, build] of Object.entries(COVERS)) {
     test(`a tap on ${name} over the video doesn't start a hold`, async ({ ig, page }) => {
-      await ig.open('/');
+      await ig.open('/', TAP());
       const c = await ig.play('v1'); // Instagram's autoplay, refused until a tap
       await page.evaluate(build);
       await page.mouse.click(160, 250); // inside v1's box, on the cover
@@ -179,7 +186,7 @@ test.describe('feed: tap to play', () => {
   }
 
   test('a feed tap hold doesn\'t play after navigating away from the feed', async ({ ig, page }) => {
-    await ig.open('/');
+    await ig.open('/', TAP());
     await tap(page, '#v1');
     const c = await ig.play('v1'); // Instagram's play() from the tap joins the hold
     expect(await ig.overlays()).toHaveLength(1);
@@ -209,7 +216,7 @@ test.describe('feed: tap to play', () => {
   });
 
   test('the overlay covers only the visible media box, not the oversized element', async ({ ig, page }) => {
-    await ig.open('/');
+    await ig.open('/', TAP());
     await tap(page, '#v3');
     const clip = await box(page, '#clip3');
     const el = await box(page, '#v3');
@@ -237,7 +244,7 @@ test.describe('feed: tap to play', () => {
 
   test('buffering stalls still happen on the feed once a tapped video plays', async ({ ig, page }) => {
     test.setTimeout(150_000);
-    await ig.open('/');
+    await ig.open('/', TAP());
     await tap(page, '#v1');
     await ig.runUntilReleased('v1', { step: 250 });
     const since = await page.evaluate(() => Date.now()); // after the hold's own rate writes
@@ -249,10 +256,10 @@ test.describe('feed: tap to play', () => {
     expect(r[1].v).toBe(1);
   });
 
-  test('tap-to-play switched off in the tuning panel: the feed is held like Reels again', async ({ ig, page }) => {
-    await ig.open('/', { config: { tuning: true }, tune: { effects: { feedTap: false } } });
-    expect(await ig.videoSurfaceAttr()).toBe(true);
-    expect(await ig.opacity('v1')).toBe('0');
+  test('default (tap-to-play off, report #7): the feed is held like Reels, video visible under the overlay', async ({ ig, page }) => {
+    await ig.open('/');
+    expect(await ig.videoSurfaceAttr()).toBe(false);
+    expect(await ig.opacity('v1')).toBe('1');
     await ig.play('v1');
     expect(await ig.overlays()).toHaveLength(1);
     await ig.runUntilReleased('v1');

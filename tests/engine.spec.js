@@ -39,22 +39,22 @@ test.describe('video loading hold (Reels, default intensity)', () => {
     expect((await ig.video('v2')).paused).toBe(true);
   });
 
-  test('injected before <html> exists: videos are hidden as soon as <html> is inserted', async ({ ig, page }) => {
+  test('injected before <html> exists: the engine CSS is installed as soon as <html> is inserted', async ({ ig, page }) => {
     // Playwright's WebKit runs init scripts while document.documentElement is still null, so
     // the engine's first syncSurfaceAttr()/ensureCss() can't touch the DOM. Its MutationObserver
     // must redo both when <html> is inserted. window.__early is recorded by an inline <script>
     // at the top of the fixture's <head>: mid-parse, before DOMContentLoaded and before any
     // engine timer (clock paused), so neither fallback (DCL, 1 s tick) can be what set them.
-    // The feed without tap-to-play: the one surface that still hides videos until released.
-    await ig.open('/', { config: { tuning: true }, tune: { effects: { feedTap: false } } });
+    // Videos are never hidden any more (owner 2026-12-09/10), so no data-fr-v anywhere.
+    await ig.open('/reels/');
     expect(await page.evaluate(() => window.__rootAtInject), 'precondition: no <html> at injection').toBe(false);
-    expect(await page.evaluate(() => window.__early)).toEqual({ readyState: 'loading', surfaceAttr: true, hideCss: true });
+    expect(await page.evaluate(() => window.__early)).toEqual({ readyState: 'loading', surfaceAttr: false, engineCss: true });
   });
 
   test('injected before <html> exists, non-video surface: CSS installed, no data-fr-v', async ({ ig, page }) => {
     await ig.open('/direct/inbox/');
     expect(await page.evaluate(() => window.__rootAtInject)).toBe(false);
-    expect(await page.evaluate(() => window.__early)).toEqual({ readyState: 'loading', surfaceAttr: false, hideCss: true });
+    expect(await page.evaluate(() => window.__early)).toEqual({ readyState: 'loading', surfaceAttr: false, engineCss: true });
   });
 
   test('loading overlay appears on play() and is removed when the hold ends', async ({ ig }) => {
@@ -275,7 +275,7 @@ test.describe('never slowed', () => {
   const SURFACES = {
     '/reels/': [true, true],
     '/reel/C0ffee123/': [true, true],
-    '/': [false, true], // feed: tap-to-play, videos stay visible and don't autoplay (feed.spec.js)
+    '/': [true, true], // feed: held like Reels (tap-to-play is off by default since 2026-12-10)
     '/explore/': [false, true],
     '/direct/inbox/': [false, false],
     '/direct/t/1234567890/': [false, false],
@@ -296,19 +296,6 @@ test.describe('never slowed', () => {
       else { await ig.expectArrives(LIKE); await ig.expectArrives(FEED_QUERY); }
     });
   }
-
-  test('SPA navigation turns video hiding on and off with the route (feed without tap-to-play)', async ({ ig, page }) => {
-    await ig.open('/direct/inbox/', { config: { tuning: true }, tune: { effects: { feedTap: false } } });
-    expect(await ig.opacity('v2')).toBe('1');
-    await page.evaluate(() => history.pushState(null, '', '/'));
-    expect(await ig.videoSurfaceAttr()).toBe(true);
-    expect(await ig.opacity('v2')).toBe('0');
-    await page.evaluate(() => history.pushState(null, '', '/direct/t/1/'));
-    expect(await ig.videoSurfaceAttr()).toBe(false);
-    expect(await ig.opacity('v2')).toBe('1');
-    await page.evaluate(() => history.back());
-    await expect.poll(() => ig.videoSurfaceAttr()).toBe(true);
-  });
 
   test('colour drain applies on Reels late in a session but never on DMs', async ({ ig, page }) => {
     await ig.open('/reels/');

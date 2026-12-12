@@ -6,11 +6,11 @@
 <head>
 <script>
   // Runs while the page is still parsing: before DOMContentLoaded and before any engine timer
-  // (the test clock is paused). Records whether the engine had already hidden videos by then.
+  // (the test clock is paused). Records whether the engine's CSS was already installed by then.
   window.__early = {
     readyState: document.readyState,
     surfaceAttr: document.documentElement.hasAttribute('data-fr-v'),
-    hideCss: [...document.querySelectorAll('style')].some((s) => s.textContent.includes('video:not([data-fr-ok])')),
+    engineCss: [...document.querySelectorAll('style')].some((s) => s.textContent.includes('__frspin')),
   };
 </script>
 <meta charset="utf-8">
