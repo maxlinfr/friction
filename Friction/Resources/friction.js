@@ -370,7 +370,9 @@
       // The "Use the app" bar above the tab bar (see hideAppBanner).
       '[data-fr-nagbar]{display:none !important}' +
       // A page that doesn't scroll itself (a DM chat, Reels) must not rubber-band as a whole (syncBounce).
-      'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}';
+      'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}' +
+      // A DM thread's page never scrolls (its chat is a fixed layer that scrolls inside).
+      'html[data-fr-nopage],html[data-fr-nopage] body{overflow:hidden !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -1008,7 +1010,15 @@
       const root = document.documentElement;
       if (!root || !document.body) return;
       const se = document.scrollingElement || root;
-      const still = !!EFFECTS.noBounce && se.scrollHeight <= (root.clientHeight || innerHeight) + 2;
+      // A DM thread never scrolls as a page (its chat is a fixed layer), but while it loads the page
+      // can be taller than the screen (owner 2026-12-12: the page scroll still showed there). So it
+      // is always still, and its page can't scroll at all.
+      const dm = !!EFFECTS.noBounce && location.pathname.startsWith('/direct/t/');
+      if (dm !== root.hasAttribute('data-fr-nopage')) {
+        root.toggleAttribute('data-fr-nopage', dm);
+        if (dm && (scrollY || scrollX)) window.scrollTo(0, 0);
+      }
+      const still = !!EFFECTS.noBounce && (dm || se.scrollHeight <= (root.clientHeight || innerHeight) + 2);
       if (still !== root.hasAttribute('data-fr-still')) {
         root.toggleAttribute('data-fr-still', still);
         log('page bounce', still ? 'off (the page does not scroll)' : 'on');
@@ -1311,7 +1321,9 @@
   // a reused element's new reel was taken for the old (released) one: it skipped its hold,
   // then 'loadstart' hid it again while it played, invisible.
   const srcOf = (el) => { try { return el.src || el.currentSrc || ''; } catch (_) { return ''; } };
-  const videoSurface = () => { const s = surface(); return s === 'reels' || s === 'feed'; };
+  // Video friction (holds, stalls, late audio): Reels. The feed only with tap-to-play switched on
+  // (owner 2026-12-12: "I don't want to see the lag on videos played in the feed for now").
+  const videoSurface = () => { const s = surface(); return s === 'reels' || (s === 'feed' && !!EFFECTS.feedTap); };
   const tapMode = () => ACTIVE && EFFECTS.feedTap && surface() === 'feed';
   const tail = (src) => (src ? String(src).split('?')[0].slice(-32) : '(no src)');
   const onScreen = (el) => { const r = mediaRect(el, clipsOf(el)); return r.w > 0 && r.h > 0; };

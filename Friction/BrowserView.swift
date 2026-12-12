@@ -22,6 +22,9 @@ struct BrowserView: UIViewRepresentable {
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        webView.scrollView.showsVerticalScrollIndicator = false      // pages scroll inside Instagram's own lists
+        webView.scrollView.showsHorizontalScrollIndicator = false
+        KeyboardAccessory.hide(in: webView)
         webView.scrollView.contentInsetAdjustmentBehavior = .never   // full-bleed; the page reads env(safe-area-inset-top) itself
 
         // No white flashes at launch, in light or dark mode.
@@ -296,7 +299,7 @@ struct BrowserView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { resetScroll() }
-        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { resetScroll() }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { pushSafeTop(force: true) }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { resetScroll(); KeyboardAccessory.hide(in: webView) }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { pushSafeTop(force: true); KeyboardAccessory.hide(in: webView) }
     }
 }
