@@ -172,6 +172,35 @@ test('safety net: Instagram pausing the reel right after a tap anyway gets it pl
   expect((await state(page)).paused).toBe(true);
 });
 
+test('Instagram\'s mute flash after a tap (report #25) is hidden before it shows, and only for a while', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  // Like the phone: the cancel makes Instagram show an unlabelled ~26 px icon in a circle near the
+  // reel's centre (a little off it), inside its tap layer.
+  await page.evaluate(() => {
+    const layer = document.getElementById('taplayer');
+    document.addEventListener('pointercancel', () => {
+      if (document.getElementById('igflash')) return;
+      const c = layer.appendChild(document.createElement('div'));
+      c.id = 'igflash';
+      c.style.cssText = 'position:absolute;left:162px;top:142px;width:44px;height:44px;border-radius:50%;background:rgba(0,0,0,.5)';
+      const s = c.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+      s.setAttribute('width', '26'); s.setAttribute('height', '26');
+      // What a later frame of a paint would see: the circle's visibility at the first frame.
+      requestAnimationFrame(() => { window.ig.flashFirstFrame = getComputedStyle(c).visibility; });
+    });
+  });
+  await tapVideo(page, 2, AWAY);
+  await ig.runFor(100);
+  const vis = (sel) => page.evaluate((sel) => getComputedStyle(document.querySelector(sel)).visibility, sel);
+  expect(await page.evaluate(() => window.ig.flashFirstFrame)).toBe('hidden');
+  expect(await vis('#igflash')).toBe('hidden');
+  expect(await vis('#taplayer')).toBe('visible'); // never the reel's own layer
+  expect(await vis('#taplayer svg[aria-label]')).toBe('visible'); // nor labelled icons
+  expect(await logs(page)).toMatch(/tap: hid Instagram's mute flash/);
+  await ig.runFor(2500);
+  expect(await page.evaluate(() => document.querySelectorAll('[data-fr-noflash]').length)).toBe(0);
+});
+
 test('single tap: paused after the double-tap window, our overlay shown, Instagram saw nothing', async ({ ig, page }) => {
   await playingReel(ig, page);
   await tapVideo(page, 1, AWAY);

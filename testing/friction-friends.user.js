@@ -395,7 +395,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       '[data-fr-cpad]{padding-bottom:calc(var(--fr-pb0,0px) + var(--fr-cpad,0px)) !important}' +
       // The Reels comments sheet, moved down onto the bottom line (see placeSheet).
       '[data-fr-drop]{translate:0 var(--fr-drop,0px) !important}' +
-      '[data-fr-sheet]{transition:translate .25s ease}';
+      '[data-fr-sheet]{transition:translate .25s ease}' +
+      // Instagram's mute flash after a tap on a reel (see flashWatch).
+      '[data-fr-noflash]{opacity:0 !important;visibility:hidden !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -2881,6 +2883,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     g.replayed = true;
     d.replaying = true;
     log(what, 'dropped (tap), replaying Instagram\'s tap so its mute matches the video (muted=' + raw + ')');
+    try { if (g.kind === 'reel') flashWatch(g.reel); } catch (_) {}
     if (!tapReplay(g.target, g.x, g.y)) log('tap: replay impossible, the tap target is gone');
     d.timer = setTimeout(() => tapReplayDone(v, d), TAP_REPLAY_MS);
   }
@@ -3022,6 +3025,67 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       } catch (_) {}
     }, TAP_PROBE_MS);
   }
+  // Instagram's mute flash, hidden (#8, report #25): the cancel tapEndFor sends makes Instagram
+  // flash an unlabelled ~26-31 px icon near the reel's centre (fading in, growing). For FLASH_MS
+  // after a tap (or our replay of Instagram's tap), each frame looks for an unlabelled svg of at
+  // most FLASH_MAX px within FLASH_NEAR px of the video's centre, and hides its small wrapper
+  // (the circle behind it too) with data-fr-noflash. Checked before paint, so it never shows.
+  // The tags are cleared FLASH_KEEP after the last tap, so nothing stays hidden for good.
+  const FLASH_MS = 700, FLASH_KEEP = 2000, FLASH_MAX = 48, FLASH_NEAR = 60, FLASH_BOX = 100;
+  // A MutationObserver on the reel too while watching: its callback runs before the next paint
+  // whenever Instagram renders, the frame check covers style-only animation.
+  let flashReel = null, flashUntil = 0, flashRaf = 0, flashClear = 0, flashLogged = false, flashObs = null;
+  function flashWatch(reel) {
+    if (!reel || !reel.video) return;
+    flashReel = reel;
+    flashUntil = now() + FLASH_MS;
+    clearTimeout(flashClear);
+    flashClear = setTimeout(flashUntag, FLASH_KEEP);
+    if (!flashRaf) flashRaf = requestAnimationFrame(flashStep);
+    try {
+      const root = reel.root || reel.ui || reel.video.parentElement;
+      if (flashObs) flashObs.disconnect();
+      if (root && typeof MutationObserver === 'function') {
+        flashObs = new MutationObserver(() => { try { flashScan(); } catch (_) {} });
+        flashObs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+      }
+    } catch (_) {}
+    flashScan();
+  }
+  function flashStep() {
+    flashRaf = 0;
+    try { flashScan(); } catch (_) {}
+    if (now() < flashUntil) flashRaf = requestAnimationFrame(flashStep);
+    else if (flashObs) { try { flashObs.disconnect(); } catch (_) {} flashObs = null; }
+  }
+  function flashScan() {
+    const reel = flashReel, v = reel && reel.video;
+    if (!v || !v.isConnected) return;
+    const root = reel.root || reel.ui || v.parentElement;
+    if (!root) return;
+    const vr = v.getBoundingClientRect(), cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
+    for (const svg of root.querySelectorAll('svg:not([aria-label])')) {
+      if (svg.closest('[data-fr-noflash],[data-fr-tapui]')) continue;
+      const r = svg.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.width > FLASH_MAX || r.height > FLASH_MAX) continue;
+      if (Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy) > FLASH_NEAR) continue;
+      // Up to the largest wrapper that is still small (the icon's circle), never the reel itself.
+      let box = svg;
+      for (let p = svg.parentElement; p && p !== root; p = p.parentElement) {
+        const pr = p.getBoundingClientRect();
+        if (pr.width > FLASH_BOX || pr.height > FLASH_BOX || p.querySelector('video')) break;
+        box = p;
+      }
+      box.setAttribute('data-fr-noflash', '');
+      if (!flashLogged) {
+        flashLogged = true;
+        log('tap: hid Instagram\'s mute flash', JSON.stringify(rectOf(box)), 'in', describeShort(box.parentElement || box));
+      }
+    }
+  }
+  function flashUntag() {
+    try { for (const el of document.querySelectorAll('[data-fr-noflash]')) el.removeAttribute('data-fr-noflash'); } catch (_) {}
+  }
   // Safety net, and the evidence for the Log: Instagram pausing the tapped reel shortly after a
   // tap (not our pause, no hold or stall, no finger down) means it still thought a press was held.
   // The reel is played again.
@@ -3055,6 +3119,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
     try {
       if (g.kind === 'reel') {
         tapIconProbe(g);
+        try { flashWatch(g.reel); } catch (_) {}
         tapEndFor(g);
         const v = g.reel.video;
         tapLast = { video: v, at: now() };
