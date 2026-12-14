@@ -630,3 +630,24 @@ test.describe('Instagram toggling mute on the touch-down', () => {
     expect(await logs(page)).toMatch(/tap: sound off via Instagram/);
   });
 });
+
+// Report #16: a reel paused by a tap, then its comments sheet opened over it: our play / sound
+// icons stayed on top of the sheet. They hide while something outside the reels covers the video.
+test('the paused overlay hides while a sheet outside the reels covers the video, and comes back after', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await page.evaluate(() => document.getElementById('v1').parentElement.setAttribute('data-fr-reelbox', ''));
+  await pauseByTap(ig, page);
+  const shown = () => page.evaluate(() => getComputedStyle(document.querySelector('[data-fr-tapui="box"]')).display);
+  expect(await shown()).toBe('flex');
+  await page.evaluate(() => {
+    const s = document.body.appendChild(document.createElement('div'));
+    s.id = 'sheet';
+    s.style.cssText = 'position:fixed;inset:0;z-index:100;background:#fff';
+  });
+  await ig.runFor(100);
+  expect(await shown()).toBe('none');
+  await page.evaluate(() => document.getElementById('sheet').remove());
+  await ig.runFor(100);
+  expect(await shown()).toBe('flex');
+  expect((await state(page)).paused).toBe(true); // still the user's pause
+});

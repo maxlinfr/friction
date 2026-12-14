@@ -379,12 +379,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       '[data-fr-nagbar]{display:none !important}' +
       // A page that doesn't scroll itself (a DM chat, Reels) must not rubber-band as a whole (syncBounce).
       'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}' +
-      // The comment bar pinned like app chrome (see syncCommentBar).
-      '[data-fr-cbar]{position:fixed !important;left:0 !important;right:0 !important;top:auto !important;' +
-        'bottom:var(--fr-cb,0px) !important;width:auto !important;max-width:none !important;margin:0 !important;z-index:5 !important;' +
-        'box-sizing:border-box !important;background:var(--fr-cbg,Canvas) !important;padding-bottom:var(--fr-cpad,0px) !important}' +
-      '[data-fr-cwait]{visibility:hidden !important}' +
-      '[data-fr-croom]{padding-bottom:var(--fr-croom) !important;box-sizing:border-box !important}';
+      // The boxes around the comment bar, sized to end at the bottom line (see syncCommentBar).
+      '[data-fr-fit]{height:var(--fr-fit) !important;max-height:var(--fr-fit) !important;min-height:0 !important;' +
+        'flex:0 0 auto !important;box-sizing:border-box !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -829,11 +826,12 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // The app tells us the state: __friction.setKeyboard(up, height). While it is up the tab bar
   // steps aside (it would sit on the keyboard otherwise).
   let kbUp = false;
-  window.__friction.setKeyboard = (up) => {
+  window.__friction.setKeyboard = (up, height) => {
     try {
       up = !!up;
       if (up === kbUp) return;
       kbUp = up;
+      log('keyboard (from the app):', up ? 'up, ' + Math.round(Number(height) || 0) + ' pt' : 'down');
       document.documentElement.toggleAttribute('data-fr-kbup', up);
       syncCommentBar();
     } catch (_) {}
@@ -856,40 +854,37 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   }
 
   // Comment bar: Instagram's own "Add a comment" bar (with its emoji row, @-suggestions, Reply and
-  // Post, all still Instagram's) is pinned to the bottom of what is on screen: above the tab bar
-  // when the tab bar shows, above the keyboard when it is up, else above the home indicator. It
-  // never scrolls away or ends up cut off (reports #3, #5, #9, #13, #14), and the column above it
-  // keeps room for it so the last comments aren't hidden behind it. Found by its text box's label;
-  // the bar is the widest block around that box that is still bar-sized. Only styled, never moved
-  // in the DOM. Inside a transformed sheet (the Reels comments sheet slides in with a transform)
-  // "fixed" is relative to the sheet, so the bar is placed once the sheet has stopped moving and
-  // then moves with it (dragging the sheet down takes the bar along, like the app).
+  // Post, all still Instagram's) always ends at the bottom of what is on screen: above the tab bar
+  // when the tab bar shows, above the keyboard when it is up, else at the screen's bottom. Reports
+  // #3, #5, #9, #13, #14: Instagram's columns are laid out taller or shorter than the screen in our
+  // edge-to-edge app, so the bar ended up cut off, or scrolled away with the page. The bar sits at
+  // the bottom of a column that holds the list (the list scrolls inside it). So every tall box
+  // around the bar, up to the frame it lives in (the comments sheet, or the page), is given the
+  // height that makes it end at that bottom line: the bar lands on the line, the list fills the
+  // rest. Not pinned with position:fixed: inside Instagram's scrolling sheet a fixed bar was
+  // hit-tested but not painted on the phone (report #15: blank, yet tapping opened the keyboard).
+  // Only styled, never moved in the DOM. Inside the Reels sheet (it slides in with a transform) the
+  // sizes are set once the sheet has stopped moving, then it moves with the sheet when dragged.
   const COMMENT_BOX = /comment/i;
   const BAR_MAX_H = 200;
-  let cbar = null; // { bar, box, room, lastTop, placed, raf }
-  function containerOf(n) { // the box a fixed element is positioned in: a transformed ancestor, or null (the screen)
-    for (let p = n.parentElement; p && p !== document.documentElement; p = p.parentElement) {
-      const cs = getComputedStyle(p);
-      if (cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' ||
-        /transform|filter|perspective/.test(cs.willChange || '') || /paint|layout|strict|content/.test(cs.contain || '')) return p;
-    }
-    return null;
-  }
+  let cbar = null; // { bar, box, chain, frame, inFrame, lastTop, placed, raf }
+  const isFrame = (cs) => cs.position === 'fixed' || cs.transform !== 'none' || cs.filter !== 'none' ||
+    cs.perspective !== 'none' || /transform|filter|perspective/.test(cs.willChange || '') || /paint|layout|strict|content/.test(cs.contain || '');
   function findCommentBar() {
     if (NAG_NEVER.test(location.pathname)) return null;
     for (const e of document.querySelectorAll('textarea,input[type="text"],[contenteditable="true"],[role="textbox"]')) {
       const label = String(e.getAttribute('aria-label') || '') + ' ' + String(e.getAttribute('placeholder') || '');
       if (!COMMENT_BOX.test(label) || e.closest('[data-fr-tune]') || !e.getClientRects().length) continue;
-      let bar = null;
-      for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) {
-        const r = n.getBoundingClientRect();
-        if (r.height > BAR_MAX_H) break;
-        if (r.width >= innerWidth * 0.8) bar = n;
+      let bar = null, frame = null;
+      const chain = []; // the tall boxes around the bar, inside its frame
+      for (let n = e.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+        if (isFrame(getComputedStyle(n))) { frame = n; break; }
+        const h = n.getBoundingClientRect().height;
+        if (h <= BAR_MAX_H) { if (!chain.length && n.getBoundingClientRect().width >= innerWidth * 0.8) bar = n; }
+        else chain.push(n);
       }
-      if (!bar) continue;
-      let room = bar.parentElement; // the column the bar sat in (holds the list)
-      while (room && room !== document.body && room.getBoundingClientRect().height <= BAR_MAX_H) room = room.parentElement;
-      return { bar, box: e, room: room && room !== document.body ? room : null };
+      if (!bar || !chain.length) continue;
+      return { bar, box: e, chain, frame };
     }
     return null;
   }
@@ -898,28 +893,22 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     cbar = null;
     if (!c) return;
     cancelAnimationFrame(c.raf);
-    for (const a of ['data-fr-cbar', 'data-fr-cwait']) c.bar.removeAttribute(a);
-    if (c.room) c.room.removeAttribute('data-fr-croom');
-    log('comment bar released (' + why + ')');
+    for (const n of c.chain) { n.removeAttribute('data-fr-fit'); n.style.removeProperty('--fr-fit'); }
+    log('comment bar let go (' + why + ')');
   }
   function syncCommentBar() {
     try {
       if (!document.body) return;
-      if (cbar && (!cbar.bar.isConnected || !cbar.box.isConnected || !cbar.bar.contains(cbar.box))) unpinBar('gone');
+      if (cbar && (!cbar.box.isConnected || cbar.chain.some((n) => !n.isConnected) || !cbar.chain[0].contains(cbar.box))) unpinBar('gone');
       if (!EFFECTS.commentBar || !hasApp()) { if (cbar) unpinBar('switched off'); return; }
       if (!cbar) {
         const f = findCommentBar();
         if (!f) return;
         cbar = Object.assign(f, { lastTop: undefined, placed: false, raf: 0 });
-        // Its own background, so the list doesn't show through: the first ancestor that paints one.
-        let bg = null;
-        for (let n = f.bar; n && !bg; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (!clearBg(c)) bg = c; }
-        f.bar.style.setProperty('--fr-cbg', bg || 'Canvas');
-        f.bar.setAttribute('data-fr-cwait', ''); // hidden until placed (no flash at the wrong spot)
-        f.bar.setAttribute('data-fr-cbar', '');
-        log('comment bar pinned:', describeShort(f.bar), JSON.stringify(rectOf(f.bar)), 'room in', f.room ? describeShort(f.room) : 'none');
+        log('comment bar found:', describeShort(f.bar), JSON.stringify(rectOf(f.bar)), 'in', f.frame ? describeShort(f.frame) : 'the page',
+          '; sized:', f.chain.map(describeShort).join(' < '));
       }
-      placeBar();
+      fitBar();
     } catch (_) {}
   }
   // Does the tab bar show (not hidden by us, not under a sheet)?
@@ -928,53 +917,39 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     if (!tabBar || !tabBar.isConnected || kbUp || document.documentElement.hasAttribute('data-fr-nobar')) return false;
     const r = tabBar.getBoundingClientRect();
     if (r.height <= 0 || r.top >= innerHeight) return false;
-    for (const hit of document.elementsFromPoint(r.left + r.width / 2, r.top + Math.min(20, r.height / 2))) {
-      if (cbar && cbar.bar.contains(hit)) continue;
-      return tabBar.contains(hit);
-    }
-    return false;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(20, r.height / 2));
+    return !!hit && tabBar.contains(hit);
   }
-  function placeBar() {
+  function fitBar() {
     const c = cbar;
     if (!c) return;
-    const box = containerOf(c.bar);
-    if (box) { // wait for a sliding sheet to stop: same position two frames running
-      const top = box.getBoundingClientRect().top;
+    const fr = c.frame && getComputedStyle(c.frame).position !== 'fixed' ? c.frame : null; // a transformed sheet
+    if (fr) { // wait for it to stop sliding: same position two frames running
+      const top = fr.getBoundingClientRect().top;
       const moved = c.lastTop === undefined || Math.abs(top - c.lastTop) > 0.5;
       c.lastTop = top;
       if (moved) {
         cancelAnimationFrame(c.raf);
-        c.raf = requestAnimationFrame(() => { try { placeBar(); } catch (_) {} });
-        return; // placed: it keeps its place in the sheet while the sheet moves; not yet: waits, hidden
+        c.raf = requestAnimationFrame(() => { try { fitBar(); } catch (_) {} });
+        return; // sized already: it keeps its sizes (moves with the sheet); not yet: Instagram's layout for now
       }
     }
-    const onBar = tabBarShows();
-    const bottomY = onBar ? tabBar.getBoundingClientRect().top : innerHeight;
-    const off = box ? box.getBoundingClientRect().bottom - bottomY : innerHeight - bottomY;
-    const pad = onBar || kbUp ? '0px' : 'env(safe-area-inset-bottom,0px)';
-    const b = c.bar.style;
-    if (b.getPropertyValue('--fr-cb') !== Math.round(off) + 'px') b.setProperty('--fr-cb', Math.round(off) + 'px');
-    if (b.getPropertyValue('--fr-cpad') !== pad) b.setProperty('--fr-cpad', pad);
-    if (!c.placed) {
+    // The bottom line, in the layout viewport (the app resizes it above the keyboard).
+    const line = tabBarShows() ? tabBar.getBoundingClientRect().top : (document.documentElement.clientHeight || innerHeight);
+    // In the page (no frame) boxes scroll with it: measure from the page's top, not the screen's.
+    const scroll = c.frame ? 0 : (scrollY || 0);
+    for (const n of c.chain) {
+      const h = Math.max(0, Math.round(line - (n.getBoundingClientRect().top + scroll)));
+      if (n.style.getPropertyValue('--fr-fit') !== h + 'px') n.style.setProperty('--fr-fit', h + 'px');
+      if (!n.hasAttribute('data-fr-fit')) n.setAttribute('data-fr-fit', '');
+    }
+    const b = c.bar.getBoundingClientRect();
+    const ok = b.bottom <= line + 1 - scroll && b.bottom >= line - 60 - scroll;
+    if (!c.placed || ok !== c.ok) {
       c.placed = true;
-      c.bar.removeAttribute('data-fr-cwait');
-      log('comment bar placed:', JSON.stringify(rectOf(c.bar)), onBar ? 'above the tab bar' : kbUp ? 'above the keyboard' : 'at the bottom');
-    }
-    // Room for it at the bottom of its column (fixed-height columns only: a column that grows
-    // with its padding gets none).
-    const room = c.room;
-    if (room && room.isConnected && !c.noRoom) {
-      const cur = parseFloat(room.style.getPropertyValue('--fr-croom')) || 0;
-      const before = room.getBoundingClientRect().bottom;
-      const need = Math.max(0, Math.min(400, Math.round(before - c.bar.getBoundingClientRect().top)));
-      if (Math.abs(need - cur) > 1) {
-        room.style.setProperty('--fr-croom', need + 'px');
-        room.setAttribute('data-fr-croom', '');
-        if (Math.abs(room.getBoundingClientRect().bottom - before) > 1) { // it grew: no room there
-          c.noRoom = true;
-          room.removeAttribute('data-fr-croom');
-        }
-      }
+      c.ok = ok;
+      log('comment bar', ok ? 'placed:' : 'NOT on the line:', JSON.stringify(rectOf(c.bar)), 'line', Math.round(line),
+        tabBarShows() ? '(tab bar)' : kbUp ? '(keyboard)' : '(screen bottom)');
     }
   }
   try { addEventListener('resize', () => { try { syncCommentBar(); } catch (_) {} }); } catch (_) {}
@@ -1446,10 +1421,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     try { // the pinned comment bar (syncCommentBar), the keyboard and the page lock
       out.chrome = { kbUp, pageLocked };
       if (cbar) {
-        const s = cbar.bar.style;
-        Object.assign(out.chrome, { bar: describe(cbar.bar), placed: cbar.placed, off: s.getPropertyValue('--fr-cb'),
-          pad: s.getPropertyValue('--fr-cpad'), room: cbar.room ? describe(cbar.room) : null, noRoom: !!cbar.noRoom,
-          container: (() => { const c = containerOf(cbar.bar); return c ? describe(c) : null; })() });
+        Object.assign(out.chrome, { bar: describe(cbar.bar), placed: cbar.placed, onLine: cbar.ok,
+          frame: cbar.frame ? describe(cbar.frame) : null,
+          chain: cbar.chain.map((n) => Object.assign(describe(n), { fit: n.style.getPropertyValue('--fr-fit') })) });
       }
     } catch (_) {}
     return out;
@@ -2381,10 +2355,21 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     tapIcon(up, !!el.muted);
     return box;
   }
+  // Hidden while something that isn't part of the reels covers the video's centre (report #16: the
+  // comments sheet opened over a paused reel and the play / sound icons stayed on top of it).
+  function tapCovered(el, r) {
+    const reels = el.closest('[data-fr-reelbox]') || reelBox;
+    if (!reels || typeof document.elementsFromPoint !== 'function') return false;
+    for (const hit of document.elementsFromPoint(r.x + r.w / 2, r.y + r.h / 2)) {
+      if (hit.closest('[data-fr-tapui],[data-fr-tune],[data-fr-heart]') || (hit.style && hit.style.zIndex === '2147483646')) continue;
+      return !reels.contains(hit);
+    }
+    return false;
+  }
   function tapPosition(el, up) {
     const r = mediaRect(el, up.clips);
     const s = up.box.style;
-    s.display = r.w > 0 && r.h > 0 ? 'flex' : 'none';
+    s.display = r.w > 0 && r.h > 0 && !tapCovered(el, r) ? 'flex' : 'none';
     s.left = r.x + 'px'; s.top = r.y + 'px'; s.width = r.w + 'px'; s.height = r.h + 'px';
   }
   // Ends user pauses that no longer apply, and keeps each overlay on its video. Every frame while

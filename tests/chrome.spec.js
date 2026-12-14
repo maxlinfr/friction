@@ -23,7 +23,7 @@ function addBar(col) {
   t.style.cssText = 'width:300px;height:18px';
 }
 
-test('Reels sheet (report #13): the bar is pinned to the screen bottom once the sheet stops, and moves with it', async ({ ig, page }) => {
+test('Reels sheet (reports #13, #15): the bar ends at the screen bottom once the sheet stops, and moves with it', async ({ ig, page }) => {
   await ig.open('/reels/', { webkit: true });
   await page.evaluate((addBar) => {
     const vh = innerHeight;
@@ -47,21 +47,22 @@ test('Reels sheet (report #13): the bar is pinned to the screen bottom once the 
   await ig.runFor(1100);
   const vh = await page.evaluate(() => innerHeight);
   expect(await onTop(page)).toBe('cbox');
-  expect(await rect(page, 'cbar')).toEqual({ top: vh - 50, bottom: vh }); // no tab bar, no inset here
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 17 - 50, bottom: vh - 17 }); // its own 17 px margin below
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('cbar')).position)).toBe('static'); // not pinned (#15)
   const log = (await page.evaluate(() => window.__friction.logs())).join('\n');
-  expect(log).toMatch(/comment bar pinned: section/);
-  expect(log).toMatch(/comment bar placed: .* at the bottom/);
+  expect(log).toMatch(/comment bar found: section .* in div/);
+  expect(log).toMatch(/comment bar placed: .*\(screen bottom\)/);
   // Dragging the sheet down 100 px takes the bar along (it belongs to the sheet).
   await page.evaluate((vh) => { document.getElementById('sheet').style.transform = 'translateY(' + (Math.round(vh * 0.22) + 100) + 'px)'; }, vh);
   await ig.runFor(300);
-  expect(await rect(page, 'cbar')).toEqual({ top: vh - 50 + 100, bottom: vh + 100 });
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 17 - 50 + 100, bottom: vh - 17 + 100 });
   // The sheet closes: the bar is let go.
   await page.evaluate(() => document.getElementById('sheet').parentElement.remove());
   await ig.runFor(1100);
-  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/comment bar released \(gone\)/);
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/comment bar let go \(gone\)/);
 });
 
-test('comments page (report #14): pinned above the tab bar, the list keeps room for it; keyboard up: above the keyboard, no tab bar', async ({ ig, page }) => {
+test('comments page (report #14): ends above the tab bar, the list fills the rest; keyboard up: on the keyboard, no tab bar', async ({ ig, page }) => {
   await ig.open('/p/Abc123/comments/', { webkit: true });
   await page.evaluate((addBar) => {
     const bar = document.createElement('div'); // Instagram's tab bar (fixed, at the bottom)
@@ -81,17 +82,17 @@ test('comments page (report #14): pinned above the tab bar, the list keeps room 
   }, addBar.toString());
   await ig.runFor(1600);
   const vh = await page.evaluate(() => innerHeight);
-  expect(await rect(page, 'cbar')).toEqual({ top: vh - 70 - 50, bottom: vh - 70 });
-  expect((await rect(page, 'list')).bottom).toBe(vh - 70 - 50); // the list ends where the bar starts
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 70 - 17 - 50, bottom: vh - 70 - 17 });
+  expect((await rect(page, 'list')).bottom).toBe(vh - 70 - 17 - 50); // the list ends where the bar starts
   expect(await ig.posted('page')).toEqual([{ type: 'page', lock: true }]); // the page itself never scrolls
   // The app reports the keyboard (it has shrunk the web view above it): the bar sits on it.
   await page.evaluate(() => window.__friction.setKeyboard(true, 300));
   await ig.runFor(300);
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById('tabbar')).opacity)).toBe('0'); // fades
-  expect(await rect(page, 'cbar')).toEqual({ top: vh - 50, bottom: vh });
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 17 - 50, bottom: vh - 17 });
   await page.evaluate(() => window.__friction.setKeyboard(false, 0));
   await ig.runFor(300);
-  expect(await rect(page, 'cbar')).toEqual({ top: vh - 70 - 50, bottom: vh - 70 });
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 70 - 17 - 50, bottom: vh - 70 - 17 });
 });
 
 test('outside the app (no message handler) the comment bar is left alone', async ({ ig, page }) => {
@@ -102,7 +103,7 @@ test('outside the app (no message handler) the comment bar is left alone', async
     new Function('return ' + addBar)()(col);
   }, addBar.toString());
   await ig.runFor(1600);
-  expect(await page.evaluate(() => document.getElementById('cbar').hasAttribute('data-fr-cbar'))).toBe(false);
+  expect(await page.evaluate(() => document.querySelector('[data-fr-fit]'))).toBe(null);
 });
 
 test('page lock: on for DM threads and comments pages, off elsewhere (message to the app)', async ({ ig, page }) => {
