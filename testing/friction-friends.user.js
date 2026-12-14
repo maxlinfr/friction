@@ -3088,25 +3088,26 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
       } catch (_) {}
     }, TAP_PROBE_MS);
   }
-  // Instagram's mute flash, hidden (#8, report #25): the cancel tapEndFor sends makes Instagram
-  // flash an unlabelled ~26-31 px icon near the reel's centre (fading in, growing). For FLASH_MS
-  // after a tap (or our replay of Instagram's tap), each frame looks for an unlabelled svg of at
-  // most FLASH_MAX px within FLASH_NEAR px of the video's centre, and hides its small wrapper
-  // (the circle behind it too) with data-fr-noflash. Checked before paint, so it never shows.
-  // The tags are cleared FLASH_KEEP after the last tap, so nothing stays hidden for good.
-  const FLASH_MS = 700, FLASH_KEEP = 2000, FLASH_MAX = 48, FLASH_NEAR = 60, FLASH_BOX = 100;
-  // A MutationObserver on the reel too while watching: its callback runs before the next paint
-  // whenever Instagram renders, the frame check covers style-only animation.
-  let flashReel = null, flashUntil = 0, flashRaf = 0, flashClear = 0, flashLogged = false, flashObs = null;
+  // Instagram's mute flash, hidden (#8, reports #25/#26): the cancel tapEndFor sends (and our
+  // replay of Instagram's tap) make Instagram flash a ~21-32 px icon with no (or an empty) label
+  // near the reel's centre, inside its tap layer. For FLASH_MS after a tap, each frame and each
+  // change in the reel looks for such an svg (at most FLASH_MAX px, within FLASH_NEAR px of the
+  // video's centre or the reel's visible centre) and hides its small wrapper (the circle behind
+  // it too) with data-fr-noflash. Both run before the next paint, so it never shows. A tagged
+  // wrapper stays hidden (Instagram reuses it for the next flash) unless it stops looking like
+  // one (labelled, or grown). Report #26: v1 used svg:not([aria-label]) and never matched.
+  const FLASH_MS = 900, FLASH_MAX = 48, FLASH_NEAR = 70, FLASH_BOX = 100;
+  let flashReel = null, flashUntil = 0, flashRaf = 0, flashLogged = false, flashObs = null, flashHit = false, flashMiss = 0;
+  const flashTagged = new Set();
+  function flashRoot(reel) { return reel.root || reel.ui || (reel.video && reel.video.parentElement); }
   function flashWatch(reel) {
     if (!reel || !reel.video) return;
+    if (reel !== flashReel || now() >= flashUntil) flashHit = false;
     flashReel = reel;
     flashUntil = now() + FLASH_MS;
-    clearTimeout(flashClear);
-    flashClear = setTimeout(flashUntag, FLASH_KEEP);
     if (!flashRaf) flashRaf = requestAnimationFrame(flashStep);
     try {
-      const root = reel.root || reel.ui || reel.video.parentElement;
+      const root = flashRoot(reel);
       if (flashObs) flashObs.disconnect();
       if (root && typeof MutationObserver === 'function') {
         flashObs = new MutationObserver(() => { try { flashScan(); } catch (_) {} });
@@ -3118,20 +3119,44 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
   function flashStep() {
     flashRaf = 0;
     try { flashScan(); } catch (_) {}
-    if (now() < flashUntil) flashRaf = requestAnimationFrame(flashStep);
-    else if (flashObs) { try { flashObs.disconnect(); } catch (_) {} flashObs = null; }
+    if (now() < flashUntil) { flashRaf = requestAnimationFrame(flashStep); return; }
+    if (flashObs) { try { flashObs.disconnect(); } catch (_) {} flashObs = null; }
+    if (!flashHit && flashMiss < 2) { flashMiss++; try { flashMissLog(); } catch (_) {} }
   }
+  // Where the flash is measured from: the video's centre, and the centre of the reel on screen.
+  function flashCentres(reel) {
+    const out = [], v = reel.video, root = flashRoot(reel);
+    for (const e of [v, root]) {
+      if (!e) continue;
+      const r = e.getBoundingClientRect();
+      const l = Math.max(r.left, 0), t = Math.max(r.top, 0), rt = Math.min(r.right, innerWidth), b = Math.min(r.bottom, innerHeight);
+      if (r.width > 0) out.push([r.left + r.width / 2, r.top + r.height / 2]);
+      if (rt > l && b > t) out.push([(l + rt) / 2, (t + b) / 2]);
+    }
+    return out;
+  }
+  const flashDist = (r, cs) => Math.min(...cs.map(([x, y]) => Math.hypot(r.left + r.width / 2 - x, r.top + r.height / 2 - y)));
   function flashScan() {
+    for (const e of flashTagged) { // no longer a flash: shown again
+      if (!e.isConnected) { flashTagged.delete(e); continue; }
+      const r = e.getBoundingClientRect(), svg = e.matches('svg') ? e : e.querySelector('svg');
+      if (r.width > FLASH_BOX || r.height > FLASH_BOX || !svg || svg.getAttribute('aria-label')) {
+        e.removeAttribute('data-fr-noflash');
+        flashTagged.delete(e);
+      }
+    }
     const reel = flashReel, v = reel && reel.video;
     if (!v || !v.isConnected) return;
-    const root = reel.root || reel.ui || v.parentElement;
+    const root = flashRoot(reel);
     if (!root) return;
-    const vr = v.getBoundingClientRect(), cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
-    for (const svg of root.querySelectorAll('svg:not([aria-label])')) {
-      if (svg.closest('[data-fr-noflash],[data-fr-tapui]')) continue;
+    const cs = flashCentres(reel);
+    if (!cs.length) return;
+    for (const svg of root.querySelectorAll('svg')) {
+      if (svg.getAttribute('aria-label') || svg.closest('[data-fr-tapui]')) continue;
       const r = svg.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0 || r.width > FLASH_MAX || r.height > FLASH_MAX) continue;
-      if (Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy) > FLASH_NEAR) continue;
+      if (flashDist(r, cs) > FLASH_NEAR) continue;
+      if (svg.closest('[data-fr-noflash]')) { flashHit = true; continue; } // already hidden
       // Up to the largest wrapper that is still small (the icon's circle), never the reel itself.
       let box = svg;
       for (let p = svg.parentElement; p && p !== root; p = p.parentElement) {
@@ -3140,14 +3165,27 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, experiment: true, debug: false };
         box = p;
       }
       box.setAttribute('data-fr-noflash', '');
+      flashTagged.add(box);
+      flashHit = true;
       if (!flashLogged) {
         flashLogged = true;
         log('tap: hid Instagram\'s mute flash', JSON.stringify(rectOf(box)), 'in', describeShort(box.parentElement || box));
       }
     }
   }
-  function flashUntag() {
-    try { for (const el of document.querySelectorAll('[data-fr-noflash]')) el.removeAttribute('data-fr-noflash'); } catch (_) {}
+  // Nothing hidden after a tap: what small svgs there were near the middle, and why each was left.
+  function flashMissLog() {
+    const reel = flashReel, root = reel && flashRoot(reel);
+    if (!root) { log('tap: mute flash: no reel to look in'); return; }
+    const cs = flashCentres(reel), out = [];
+    for (const svg of root.querySelectorAll('svg')) {
+      const r = svg.getBoundingClientRect();
+      if (r.width <= 0 || r.width > 120 || r.top > innerHeight * 0.8 || r.bottom < innerHeight * 0.2) continue;
+      out.push('label=' + JSON.stringify(svg.getAttribute('aria-label')) + ' ' + JSON.stringify(rectOf(svg)) +
+        ' dist ' + Math.round(flashDist(r, cs)) + (svg.closest('[data-fr-noflash]') ? ' (hidden)' : ''));
+      if (out.length >= 6) break;
+    }
+    log('tap: mute flash not found after a tap; centres', JSON.stringify(cs.map((c) => c.map(Math.round))), 'svgs near the middle:', out.join(' | ') || 'none');
   }
   // Safety net, and the evidence for the Log: Instagram pausing the tapped reel shortly after a
   // tap (not our pause, no hold or stall, no finger down) means it still thought a press was held.
