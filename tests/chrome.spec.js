@@ -1,0 +1,117 @@
+// App chrome (owner 2026-12-14): the comment bar pinned like part of the app, the page lock, and
+// the keyboard state from the app. Layouts follow the owner's reports (#13: the Reels comments
+// sheet, a transformed layer; #14: a post's comments page).
+import { test, expect } from './helpers.js';
+
+const rect = (page, id) => page.evaluate((id) => {
+  const r = document.getElementById(id).getBoundingClientRect();
+  return { top: Math.round(r.top), bottom: Math.round(r.bottom) };
+}, id);
+const onTop = (page) => page.evaluate(() => {
+  const r = document.getElementById('cbox').getBoundingClientRect();
+  const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return t && t.id;
+});
+// A comment bar (avatar row + text box, 50 px) at the bottom of a column that holds the list.
+function addBar(col) {
+  const sec = col.appendChild(document.createElement('section'));
+  sec.id = 'cbar';
+  sec.style.cssText = 'height:50px;flex:none;margin-bottom:17px';
+  const t = sec.appendChild(document.createElement('textarea'));
+  t.id = 'cbox';
+  t.setAttribute('aria-label', 'Add a comment…');
+  t.style.cssText = 'width:300px;height:18px';
+}
+
+test('Reels sheet (report #13): the bar is pinned to the screen bottom once the sheet stops, and moves with it', async ({ ig, page }) => {
+  await ig.open('/reels/', { webkit: true });
+  await page.evaluate((addBar) => {
+    const vh = innerHeight;
+    const dim = document.body.appendChild(document.createElement('div'));
+    dim.style.cssText = 'position:fixed;inset:0;z-index:100;overflow:hidden;background:rgba(0,0,0,.65)';
+    const sheet = dim.appendChild(document.createElement('div'));
+    sheet.id = 'sheet';
+    sheet.style.cssText = 'height:' + vh + 'px;overflow:hidden;background:#fff;transform:translateY(' + Math.round(vh * 0.22) + 'px)';
+    const wrap = sheet.appendChild(document.createElement('div'));
+    wrap.style.cssText = 'position:relative;display:flex;flex-direction:column;height:' + (Math.round(vh * 0.78) - 96) + 'px';
+    wrap.appendChild(document.createElement('div')).style.cssText = 'height:43px;flex:none';
+    const area = wrap.appendChild(document.createElement('div'));
+    area.style.cssText = 'position:relative;overflow:auto;flex:1';
+    const col = area.appendChild(document.createElement('div'));
+    col.id = 'col';
+    col.style.cssText = 'display:flex;flex-direction:column;overflow:hidden;height:' + (Math.round(vh * 0.78) - 43) + 'px';
+    col.appendChild(document.createElement('div')).style.cssText = 'flex:1;overflow:auto;background:#eee';
+    new Function('return ' + addBar)()(col);
+  }, addBar.toString());
+  expect(await onTop(page)).toBe('sheet'); // precondition: cut off below the scroll area
+  await ig.runFor(1100);
+  const vh = await page.evaluate(() => innerHeight);
+  expect(await onTop(page)).toBe('cbox');
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 50, bottom: vh }); // no tab bar, no inset here
+  const log = (await page.evaluate(() => window.__friction.logs())).join('\n');
+  expect(log).toMatch(/comment bar pinned: section/);
+  expect(log).toMatch(/comment bar placed: .* at the bottom/);
+  // Dragging the sheet down 100 px takes the bar along (it belongs to the sheet).
+  await page.evaluate((vh) => { document.getElementById('sheet').style.transform = 'translateY(' + (Math.round(vh * 0.22) + 100) + 'px)'; }, vh);
+  await ig.runFor(300);
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 50 + 100, bottom: vh + 100 });
+  // The sheet closes: the bar is let go.
+  await page.evaluate(() => document.getElementById('sheet').parentElement.remove());
+  await ig.runFor(1100);
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/comment bar released \(gone\)/);
+});
+
+test('comments page (report #14): pinned above the tab bar, the list keeps room for it; keyboard up: above the keyboard, no tab bar', async ({ ig, page }) => {
+  await ig.open('/p/Abc123/comments/', { webkit: true });
+  await page.evaluate((addBar) => {
+    const bar = document.createElement('div'); // Instagram's tab bar (fixed, at the bottom)
+    bar.id = 'tabbar';
+    bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:70px;background:#fff;z-index:2';
+    const a = bar.appendChild(document.createElement('a'));
+    a.href = '/explore/';
+    a.textContent = 'Explore';
+    document.body.appendChild(bar);
+    const col = document.body.appendChild(document.createElement('main'));
+    col.id = 'col';
+    col.style.cssText = 'position:absolute;left:0;right:0;top:0;display:flex;flex-direction:column;height:' + (innerHeight + 60) + 'px'; // from the top, past the screen
+    const list = col.appendChild(document.createElement('div'));
+    list.id = 'list';
+    list.style.cssText = 'flex:1;min-height:0;overflow:auto;background:#eee';
+    new Function('return ' + addBar)()(col);
+  }, addBar.toString());
+  await ig.runFor(1600);
+  const vh = await page.evaluate(() => innerHeight);
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 70 - 50, bottom: vh - 70 });
+  expect((await rect(page, 'list')).bottom).toBe(vh - 70 - 50); // the list ends where the bar starts
+  expect(await ig.posted('page')).toEqual([{ type: 'page', lock: true }]); // the page itself never scrolls
+  // The app reports the keyboard (it has shrunk the web view above it): the bar sits on it.
+  await page.evaluate(() => window.__friction.setKeyboard(true, 300));
+  await ig.runFor(300);
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById('tabbar')).opacity)).toBe('0'); // fades
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 50, bottom: vh });
+  await page.evaluate(() => window.__friction.setKeyboard(false, 0));
+  await ig.runFor(300);
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 70 - 50, bottom: vh - 70 });
+});
+
+test('outside the app (no message handler) the comment bar is left alone', async ({ ig, page }) => {
+  await ig.open('/p/Abc123/comments/');
+  await page.evaluate((addBar) => {
+    const col = document.body.appendChild(document.createElement('main'));
+    col.style.cssText = 'display:flex;flex-direction:column;height:600px';
+    new Function('return ' + addBar)()(col);
+  }, addBar.toString());
+  await ig.runFor(1600);
+  expect(await page.evaluate(() => document.getElementById('cbar').hasAttribute('data-fr-cbar'))).toBe(false);
+});
+
+test('page lock: on for DM threads and comments pages, off elsewhere (message to the app)', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/', { webkit: true });
+  await ig.runFor(1100);
+  for (const [path, lock] of [['/someuser/', false], ['/reel/C0ffee/comments/', true], ['/', false]]) {
+    await page.evaluate((p) => history.pushState(null, '', p), path);
+    await ig.runFor(1100);
+    expect((await ig.posted('page')).slice(-1), path).toEqual([{ type: 'page', lock }]);
+  }
+  expect((await ig.posted('page'))[0]).toEqual({ type: 'page', lock: true });
+});

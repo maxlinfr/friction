@@ -77,7 +77,10 @@ DESIGN.md                          design + feel principles (agents check agains
 - A held video (Reels and feed) is never hidden: it stays visible but frozen under the loading
   overlay (real play() at playbackRate 0, muted). During that preload, Instagram's writes to
   playbackRate / defaultPlaybackRate / muted are recorded and applied at release (a 0 is never
-  applied), and a motion guard pauses it if it moves anyway. Feed tap-to-play is off by default.
+  applied), and a motion guard pauses it if it moves anyway. No video friction on the feed.
+- App chrome: the comment bar is pinned (syncCommentBar); DM threads and comments pages are locked
+  natively (`{ type: 'page', lock }` message); the app resizes the web view above the keyboard on
+  every page and reports it via `__friction.setKeyboard(up, height)`.
 - Mid-video buffering uses `playbackRate = 0` (no 'pause' event → Instagram shows no paused UI).
 - Experiment mode (`experiment: true`): each day is ON/OFF via FNV hash of `id|date`; sessions logged
   to localStorage `__fr_log`; stats panel at `instagram.com/#friction`. analysis/summarize.py

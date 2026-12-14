@@ -115,23 +115,17 @@ test('tapping Reels turns the bar into the dock at once, before the reel has loa
   expect(await css(page, '#pagewrap', 'backgroundColor')).toBe('rgb(255, 255, 255)');
 });
 
-test('a text box under the dock (a reel\'s comment box) makes the dock step aside (bug 2026-12-02)', async ({ ig, page }) => {
-  await ig.open('/reels/');
+// While the keyboard is up (the app says so) the tab bar steps aside: the web view ends at the
+// keyboard, so the bar would sit on it.
+test('the keyboard (reported by the app) makes the tab bar step aside', async ({ ig, page }) => {
+  await ig.open('/');
   await page.evaluate(buildBars);
-  await ig.runFor(1500);
-  await page.evaluate(() => {
-    const sheet = document.createElement('div');
-    sheet.id = 'sheet';
-    sheet.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:500px;background:#fff;z-index:1';
-    const box = sheet.appendChild(document.createElement('textarea'));
-    box.style.cssText = 'position:absolute;left:0;right:0;bottom:20px;height:40px';
-    document.getElementById('reelbox').appendChild(sheet);
-  });
+  await page.evaluate(() => document.getElementById('clipsoverlay123').remove());
   await ig.runFor(1100);
+  await page.evaluate(() => window.__friction.setKeyboard(true, 300));
   await expect.poll(() => css(page, '#tabbar', 'opacity')).toBe('0');
   expect(await css(page, '#tabbar', 'pointerEvents')).toBe('none');
-  await page.evaluate(() => document.getElementById('sheet').remove());
-  await ig.runFor(1100);
+  await page.evaluate(() => window.__friction.setKeyboard(false, 0));
   await expect.poll(() => css(page, '#tabbar', 'opacity')).toBe('1');
 });
 

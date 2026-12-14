@@ -1,6 +1,7 @@
 // Messages to the app (contract with the Swift side, window.webkit.messageHandlers.friction):
 //   { type: 'surface', surface: 'reels' | 'feed' | 'explore' | 'none' }  on every change + startup
 //   { type: 'scroll', decel }  scroll view decelerationRate (heavy scroll on the feed)
+//   { type: 'page', lock }  lock the page itself at the top (DM threads, comments pages; chrome.spec.js)
 // The handler is stubbed like the app's WKScriptMessageHandler (helpers.js, webkit: true).
 import { test, expect } from './helpers.js';
 
@@ -61,7 +62,7 @@ test.describe('messages to the app', () => {
     await setMinutes(page, 100);
     expect((await decels(ig)).at(-1)).toBe(0.985); // floored at heaviest
     await nav(page, '/direct/t/1/');
-    expect((await ig.posted()).slice(-2)).toEqual([{ type: 'surface', surface: 'none' }, { type: 'scroll', decel: 0.998 }]);
+    expect((await ig.posted()).filter((m) => m.type !== 'page').slice(-2)).toEqual([{ type: 'surface', surface: 'none' }, { type: 'scroll', decel: 0.998 }]);
     await nav(page, '/reels/');
     expect((await decels(ig)).at(-1)).toBe(0.998); // feed only
     await nav(page, '/');

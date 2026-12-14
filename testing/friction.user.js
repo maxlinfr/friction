@@ -66,12 +66,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     catch (_) { return {}; }
   };
   let tune = readTune();
-  // Per-effect switches (tuning panel only). On by default, except those in EFFECT_OFF; the panel
-  // saves a switch only when it differs from its default.
+  // Per-effect switches (tuning panel only), all on by default; the panel saves a switch only when
+  // it is off.
   const EFFECTS = {};
   const EFFECT_NAMES = {
     videoStart: 'Loading hold before videos (Reels)',
-    feedTap: 'Feed: no autoplay, tap -> hold -> play',
     feedHold: '"Loading more" pause (requests)',
     stall: 'Mid-video buffering',
     lateAudio: 'Audio arrives late',
@@ -82,15 +81,12 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     appNag: 'UI: dismiss "open the app" popups',
     noBounce: 'UI: no page bounce on pages that don\'t scroll',
     doubleTap: 'UI: Reels taps like the app (tap = pause, double tap = like)',
+    commentBar: 'UI: comment bar pinned like the app (in the app only)',
   };
-  // Feed tap-to-play: off by default (owner, report #7 2026-12-10: "remove the whole tap to play
-  // feature"). Instagram's own tap pauses the video, so it took several taps to play. Feed videos
-  // get the normal loading hold, like Reels.
-  const EFFECT_OFF = { feedTap: true };
   const applyEffects = () => {
     for (const k in EFFECT_NAMES) {
       const v = tune.effects && tune.effects[k];
-      EFFECTS[k] = typeof v === 'boolean' ? v : !EFFECT_OFF[k];
+      EFFECTS[k] = v !== false;
     }
   };
   applyEffects();
@@ -220,7 +216,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     return {
       surface: surface(), minutes: +t.toFixed(1), intensity: M, condition, experiment: !!CFG.experiment,
       avgVideoStartMs: Math.round(T.videoStart.base * M * (1 + P.ALPHA * t)),
-      avgFeedTapHoldMs: Math.round(T.feedTapHold.base * M * (1 + P.ALPHA * t)),
       avgFeedHoldMs: Math.round(T.feedHold.base * M * (1 + P.ALPHA * t)),
       avgStallMs: Math.round(T.stall.base * M * (1 + P.ALPHA * t)),
       secondsBetweenStalls: +(1 / (Math.min(T.stallRateMax, T.stallRate0 + T.stallRateK * t) * M)).toFixed(1),
@@ -241,7 +236,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       applyVisuals();
       syncSurfaceAttr();
       dismissAppNag();
-      try { liftCommentBox(); } catch (_) {}
+      syncCommentBar();
       syncBounce();
       if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
       ensureTuneButton();
@@ -264,7 +259,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     stallRateMax: 0.12, // ≈ one every ~8 s at worst
     loadingTint: 0.25,  // darkness of the layer over a loading video (0 = clear, 1 = black)
     bufferTint: 0.18,   // darkness over a buffering (frozen) video
-    feedTapHold: { base: 1200, floor: 600, cap: 5000 }, // feed: tap a video -> spinner, then it plays
     heavyScroll: { enabled: false, normal: 0.998, heaviest: 0.985, perMin: 0.0004 }, // feed momentum (iOS decelerationRate)
   };
   window.__friction.T = T; // live-tweak from the console, e.g. __friction.T.videoStart.base = 1500
@@ -384,10 +378,13 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // The "Use the app" bar above the tab bar (see hideAppBanner).
       '[data-fr-nagbar]{display:none !important}' +
       // A page that doesn't scroll itself (a DM chat, Reels) must not rubber-band as a whole (syncBounce).
-      'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}';
-      // (A DM thread's page never scrolls, but not via overflow:hidden on html/body: with it, the
-      // header moved again when the keyboard closed (owner 2026-12-14). pinDmScroll resets any
-      // page scroll there instead.)
+      'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}' +
+      // The comment bar pinned like app chrome (see syncCommentBar).
+      '[data-fr-cbar]{position:fixed !important;left:0 !important;right:0 !important;top:auto !important;' +
+        'bottom:var(--fr-cb,0px) !important;width:auto !important;max-width:none !important;margin:0 !important;z-index:5 !important;' +
+        'box-sizing:border-box !important;background:var(--fr-cbg,Canvas) !important;padding-bottom:var(--fr-cpad,0px) !important}' +
+      '[data-fr-cwait]{visibility:hidden !important}' +
+      '[data-fr-croom]{padding-bottom:var(--fr-croom) !important;box-sizing:border-box !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -464,8 +461,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     if (dockCss) return;
     const R = 'html[data-fr-dock][data-fr-s="reels"] '; // the page: once the reel is drawn
     // The tab bar itself turns into the dock the moment Reels is tapped (data-fr-bar follows the URL),
-    // so its fade starts with the tap, not when the reel has loaded. It steps aside (data-fr-dockoff)
-    // while a text box sits under it, e.g. a reel's comment box.
+    // so its fade starts with the tap, not when the reel has loaded.
     const B = 'html[data-fr-dock][data-fr-bar="reels"] ';
     const st = document.createElement('style');
     st.setAttribute('data-fr-dock-css', '');
@@ -502,8 +498,9 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       B + '[data-fr-tabbar] svg [fill]:not([fill="none"]){fill:#fff !important}' +
       B + '[data-fr-tabbar] svg [stroke]:not([stroke="none"]){stroke:#fff !important}' +
       D + '[data-fr-tabbar]{transition:opacity .2s ease}' +
-      // ... and on the search screen (report #12: the tab bar sat over the results list).
-      'html[data-fr-dock][data-fr-dockoff] [data-fr-tabbar],html[data-fr-dock][data-fr-nobar] [data-fr-tabbar]{opacity:0 !important;pointer-events:none !important}';
+      // The tab bar steps aside on the search screen (report #12: it sat over the results list) and
+      // while the keyboard is up (it would sit on the keyboard).
+      'html[data-fr-nobar] [data-fr-tabbar],html[data-fr-kbup] [data-fr-tabbar]{opacity:0 !important;pointer-events:none !important}';
     (document.head || document.documentElement).appendChild(st);
     dockCss = true;
   }
@@ -567,7 +564,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         }
       }
       if (rescan) scanBar();
-      dockAside(s);
       if (s === 'reels' && (!reelBox || !reelBox.isConnected)) {
         reelBox = null;
         const v = biggestVideo();
@@ -586,24 +582,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         for (const ms of [150, 500, 1200]) setTimeout(() => { try { syncDock(true); } catch (_) {} }, ms);
       }
     } catch (_) {}
-  }
-  // On Reels the scroller runs under the dock, so a reel's comments sheet ends under it too and its
-  // "Add a comment" box is hidden. While any text box overlaps the dock, the dock gets out of the way.
-  function dockAside(s) {
-    const root = document.documentElement;
-    let under = false;
-    if (s === 'reels' && tabBar && tabBar.isConnected) {
-      const b = tabBar.getBoundingClientRect();
-      for (const e of document.querySelectorAll('textarea,input[type="text"],input:not([type]),[contenteditable="true"],[role="textbox"]')) {
-        if (tabBar.contains(e) || e.closest('[data-fr-tune]')) continue;
-        const r = e.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && r.bottom > b.top && r.top < b.bottom) { under = true; break; }
-      }
-    }
-    if (under !== root.hasAttribute('data-fr-dockoff')) {
-      root.toggleAttribute('data-fr-dockoff', under);
-      log('dock:', under ? 'hidden, a text box is under it' : 'back');
-    }
   }
   // Instagram rebuilds the tab bar on every tab tap. Re-tag it in the mutation callback (a
   // microtask, before the next paint) so it never shows a frame of its original height/colour.
@@ -629,7 +607,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         lastObs = t;
         syncDock(false);
         dismissAppNag();
-        try { liftCommentBox(); } catch (_) {}
+        syncCommentBar();
       } catch (_) {}
     });
     dockObs.observe(document.body, { childList: true, subtree: true });
@@ -669,9 +647,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // the keyboard). Its content starts below the inset via a transparent top border inside its
       // own box (border-box), which also keeps Instagram's padding and its background under it.
       G + '[data-fr-top="full"]{box-sizing:border-box !important;border-top:var(--fr-sat) solid transparent !important}' +
-      // Keyboard open (see syncKeyboard): the full-height layer is pinned to the visible area.
-      'html[data-fr-gap][data-fr-kb] [data-fr-top="full"]{top:var(--fr-vvtop) !important;bottom:auto !important;' +
-        'height:var(--fr-vvh) !important;min-height:0 !important;max-height:none !important}' +
       // z-index 11: above page content (Instagram's nav row is z 11, earlier in the DOM) and moved
       // headers (z 1), below Instagram's modal portals (z 12), so a popup's dimming covers the
       // status bar too. Hidden, not display:none, so its height (the resolved inset) can be read.
@@ -846,76 +821,194 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     } catch (_) {}
   }
 
-  // DM keyboard: iOS makes room for the keyboard by panning the visible area down the page, which
-  // carries a fixed full-height chat (header at its top, composer at its bottom) partly off the
-  // top of the screen: the header disappears. While the visual viewport is panned, the full-height
-  // layer is pinned to it (its top and height), so header and composer are both on screen.
-  function syncKeyboard() {
+  // ------------------------------------- UI: keyboard, page lock, comment bar (app chrome)
+  // Owner 2026-12-14: parts of the page that belong to the app, not the page, are handled like app
+  // chrome instead of patched one layout at a time.
+  // Keyboard: the app shrinks the web view above the keyboard on every page (native resize), so
+  // iOS never pans the page for it (the pan misplaced the caret and carried fixed headers along).
+  // The app tells us the state: __friction.setKeyboard(up, height). While it is up the tab bar
+  // steps aside (it would sit on the keyboard otherwise).
+  let kbUp = false;
+  window.__friction.setKeyboard = (up) => {
     try {
-      const vv = window.visualViewport, root = document.documentElement;
-      if (!vv || !root) return;
-      // WebKit's innerHeight shrinks with the visible area, so compare with the layout viewport.
-      const full = document.documentElement.clientHeight || innerHeight;
-      const kb = gapOn && vv.height < full - 100;
-      if (kb) {
-        root.style.setProperty('--fr-vvtop', Math.round(vv.offsetTop) + 'px');
-        root.style.setProperty('--fr-vvh', Math.round(vv.height) + 'px');
+      up = !!up;
+      if (up === kbUp) return;
+      kbUp = up;
+      document.documentElement.toggleAttribute('data-fr-kbup', up);
+      syncCommentBar();
+    } catch (_) {}
+  };
+  const isTextBox = (t) => t instanceof Element && t.matches('textarea,input,[contenteditable="true"],[role="textbox"]') &&
+    !t.closest('[data-fr-tune]');
+
+  // Page lock: a page that is one fixed screen (a DM thread, a post's comments page: their lists
+  // scroll inside) never scrolls as a page. The app holds the page at the top natively, before
+  // anything is drawn (the JS reset it replaces made the DM header jump on keyboard close: iOS
+  // scrolled the page 37 px, the reset overshot, Log 2026-12-14).
+  const LOCK_PAGE = /^\/(direct\/t\/|(p|reel)\/[^/]+\/comments\/?$)/;
+  let pageLocked = false; // the app starts unlocked (and unlocks on every page load)
+  function syncPageLock() {
+    const lock = !!EFFECTS.noBounce && LOCK_PAGE.test(location.pathname);
+    if (lock === pageLocked) return;
+    pageLocked = lock;
+    post({ type: 'page', lock });
+    log('page lock', lock ? 'on (the page itself never scrolls)' : 'off');
+  }
+
+  // Comment bar: Instagram's own "Add a comment" bar (with its emoji row, @-suggestions, Reply and
+  // Post, all still Instagram's) is pinned to the bottom of what is on screen: above the tab bar
+  // when the tab bar shows, above the keyboard when it is up, else above the home indicator. It
+  // never scrolls away or ends up cut off (reports #3, #5, #9, #13, #14), and the column above it
+  // keeps room for it so the last comments aren't hidden behind it. Found by its text box's label;
+  // the bar is the widest block around that box that is still bar-sized. Only styled, never moved
+  // in the DOM. Inside a transformed sheet (the Reels comments sheet slides in with a transform)
+  // "fixed" is relative to the sheet, so the bar is placed once the sheet has stopped moving and
+  // then moves with it (dragging the sheet down takes the bar along, like the app).
+  const COMMENT_BOX = /comment/i;
+  const BAR_MAX_H = 200;
+  let cbar = null; // { bar, box, room, lastTop, placed, raf }
+  function containerOf(n) { // the box a fixed element is positioned in: a transformed ancestor, or null (the screen)
+    for (let p = n.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      if (cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' ||
+        /transform|filter|perspective/.test(cs.willChange || '') || /paint|layout|strict|content/.test(cs.contain || '')) return p;
+    }
+    return null;
+  }
+  function findCommentBar() {
+    if (NAG_NEVER.test(location.pathname)) return null;
+    for (const e of document.querySelectorAll('textarea,input[type="text"],[contenteditable="true"],[role="textbox"]')) {
+      const label = String(e.getAttribute('aria-label') || '') + ' ' + String(e.getAttribute('placeholder') || '');
+      if (!COMMENT_BOX.test(label) || e.closest('[data-fr-tune]') || !e.getClientRects().length) continue;
+      let bar = null;
+      for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) {
+        const r = n.getBoundingClientRect();
+        if (r.height > BAR_MAX_H) break;
+        if (r.width >= innerWidth * 0.8) bar = n;
       }
-      if (kb !== root.hasAttribute('data-fr-kb')) {
-        root.toggleAttribute('data-fr-kb', kb);
-        log('gap: keyboard', kb ? 'open: chat pinned to top ' + Math.round(vv.offsetTop) + ', height ' + Math.round(vv.height) : 'closed');
+      if (!bar) continue;
+      let room = bar.parentElement; // the column the bar sat in (holds the list)
+      while (room && room !== document.body && room.getBoundingClientRect().height <= BAR_MAX_H) room = room.parentElement;
+      return { bar, box: e, room: room && room !== document.body ? room : null };
+    }
+    return null;
+  }
+  function unpinBar(why) {
+    const c = cbar;
+    cbar = null;
+    if (!c) return;
+    cancelAnimationFrame(c.raf);
+    for (const a of ['data-fr-cbar', 'data-fr-cwait']) c.bar.removeAttribute(a);
+    if (c.room) c.room.removeAttribute('data-fr-croom');
+    log('comment bar released (' + why + ')');
+  }
+  function syncCommentBar() {
+    try {
+      if (!document.body) return;
+      if (cbar && (!cbar.bar.isConnected || !cbar.box.isConnected || !cbar.bar.contains(cbar.box))) unpinBar('gone');
+      if (!EFFECTS.commentBar || !hasApp()) { if (cbar) unpinBar('switched off'); return; }
+      if (!cbar) {
+        const f = findCommentBar();
+        if (!f) return;
+        cbar = Object.assign(f, { lastTop: undefined, placed: false, raf: 0 });
+        // Its own background, so the list doesn't show through: the first ancestor that paints one.
+        let bg = null;
+        for (let n = f.bar; n && !bg; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (!clearBg(c)) bg = c; }
+        f.bar.style.setProperty('--fr-cbg', bg || 'Canvas');
+        f.bar.setAttribute('data-fr-cwait', ''); // hidden until placed (no flash at the wrong spot)
+        f.bar.setAttribute('data-fr-cbar', '');
+        log('comment bar pinned:', describeShort(f.bar), JSON.stringify(rectOf(f.bar)), 'room in', f.room ? describeShort(f.room) : 'none');
       }
+      placeBar();
     } catch (_) {}
   }
-  // DM thread, keyboard up: the app shrinks the web view above the keyboard (native resize), yet
-  // iOS still scrolls the page to show the caret (report #10: scrollY 387 with the view already
-  // 465 tall). That leftover scroll put the caret at the top of the screen and, when the keyboard
-  // closed, carried the header down. The thread page never scrolls itself, so while a text box is
-  // focused there the page is kept at the top.
-  let dmPinLogged = 0;
-  function pinDmScroll() {
-    try {
-      if (!location.pathname.startsWith('/direct/t/') || document.documentElement.hasAttribute('data-fr-kb')) return;
-      const a = document.activeElement;
-      const typing = !!a && a.matches('textarea,input,[contenteditable="true"],[role="textbox"]') && !a.closest('[data-fr-tune]');
-      // The thread's page never scrolls (data-fr-nopage): any page scroll goes, typing or not.
-      if (!typing && !document.documentElement.hasAttribute('data-fr-nopage')) return;
-      if (scrollY <= 0 && scrollX <= 0) return;
-      const y = Math.round(scrollY);
-      window.scrollTo(0, 0);
-      if (now() - dmPinLogged > 5000) { dmPinLogged = now(); log('dm: page scroll ' + y + ' reset to 0' + (typing ? ' while typing' : '')); }
-    } catch (_) {}
+  // Does the tab bar show (not hidden by us, not under a sheet)?
+  function tabBarShows() {
+    // Hidden by us (search, keyboard): known without reading its opacity, which fades.
+    if (!tabBar || !tabBar.isConnected || kbUp || document.documentElement.hasAttribute('data-fr-nobar')) return false;
+    const r = tabBar.getBoundingClientRect();
+    if (r.height <= 0 || r.top >= innerHeight) return false;
+    for (const hit of document.elementsFromPoint(r.left + r.width / 2, r.top + Math.min(20, r.height / 2))) {
+      if (cbar && cbar.bar.contains(hit)) continue;
+      return tabBar.contains(hit);
+    }
+    return false;
   }
-  addEventListener('scroll', pinDmScroll, { passive: true });
-  // DM thread: a tap on the chat above the text box closes the keyboard, like the app (owner
-  // 2026-12-12). Only a tap (not a scroll of the chat), never on a control or another text box.
-  let dmDown = null;
+  function placeBar() {
+    const c = cbar;
+    if (!c) return;
+    const box = containerOf(c.bar);
+    if (box) { // wait for a sliding sheet to stop: same position two frames running
+      const top = box.getBoundingClientRect().top;
+      const moved = c.lastTop === undefined || Math.abs(top - c.lastTop) > 0.5;
+      c.lastTop = top;
+      if (moved) {
+        cancelAnimationFrame(c.raf);
+        c.raf = requestAnimationFrame(() => { try { placeBar(); } catch (_) {} });
+        return; // placed: it keeps its place in the sheet while the sheet moves; not yet: waits, hidden
+      }
+    }
+    const onBar = tabBarShows();
+    const bottomY = onBar ? tabBar.getBoundingClientRect().top : innerHeight;
+    const off = box ? box.getBoundingClientRect().bottom - bottomY : innerHeight - bottomY;
+    const pad = onBar || kbUp ? '0px' : 'env(safe-area-inset-bottom,0px)';
+    const b = c.bar.style;
+    if (b.getPropertyValue('--fr-cb') !== Math.round(off) + 'px') b.setProperty('--fr-cb', Math.round(off) + 'px');
+    if (b.getPropertyValue('--fr-cpad') !== pad) b.setProperty('--fr-cpad', pad);
+    if (!c.placed) {
+      c.placed = true;
+      c.bar.removeAttribute('data-fr-cwait');
+      log('comment bar placed:', JSON.stringify(rectOf(c.bar)), onBar ? 'above the tab bar' : kbUp ? 'above the keyboard' : 'at the bottom');
+    }
+    // Room for it at the bottom of its column (fixed-height columns only: a column that grows
+    // with its padding gets none).
+    const room = c.room;
+    if (room && room.isConnected && !c.noRoom) {
+      const cur = parseFloat(room.style.getPropertyValue('--fr-croom')) || 0;
+      const before = room.getBoundingClientRect().bottom;
+      const need = Math.max(0, Math.min(400, Math.round(before - c.bar.getBoundingClientRect().top)));
+      if (Math.abs(need - cur) > 1) {
+        room.style.setProperty('--fr-croom', need + 'px');
+        room.setAttribute('data-fr-croom', '');
+        if (Math.abs(room.getBoundingClientRect().bottom - before) > 1) { // it grew: no room there
+          c.noRoom = true;
+          room.removeAttribute('data-fr-croom');
+        }
+      }
+    }
+  }
+  try { addEventListener('resize', () => { try { syncCommentBar(); } catch (_) {} }); } catch (_) {}
+
+  // A tap above the focused text box (on the chat, on the comment list) closes the keyboard, like
+  // the app (owner 2026-12-12). Only a tap (not a scroll), never on a control or another text
+  // box. DM threads and the comment bar.
+  let kbDown = null;
   document.addEventListener('pointerdown', (e) => {
-    try { dmDown = e.isTrusted && e.isPrimary ? { x: e.clientX, y: e.clientY, at: now() } : null; } catch (_) {}
+    try { kbDown = e.isTrusted && e.isPrimary ? { x: e.clientX, y: e.clientY, at: now() } : null; } catch (_) {}
   }, true);
   document.addEventListener('pointerup', (e) => {
     try {
-      const d = dmDown;
-      dmDown = null;
-      if (!d || !e.isTrusted || !location.pathname.startsWith('/direct/t/')) return;
+      const d = kbDown;
+      kbDown = null;
+      if (!d || !e.isTrusted) return;
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10 || now() - d.at > 500) return;
       const a = document.activeElement;
-      if (!a || !a.matches('textarea,input,[contenteditable="true"],[role="textbox"]') || a.closest('[data-fr-tune]')) return;
+      if (!isTextBox(a) || !(location.pathname.startsWith('/direct/t/') || (cbar && a === cbar.box))) return;
       const t = e.target;
       if (!(t instanceof Element) || t.closest('textarea,input,[contenteditable="true"],[role="textbox"],button,[role="button"],a,[data-fr-tune]')) return;
       if (e.clientY >= a.getBoundingClientRect().top - 8) return; // at or below the text box: the composer
       a.blur();
-      log('dm: keyboard closed by a tap on the chat');
+      log('keyboard closed by a tap above the text box');
     } catch (_) {}
   }, true);
-  try { if (window.visualViewport) visualViewport.addEventListener('resize', pinDmScroll); } catch (_) {}
-  // For the Log: how a DM page moves while the keyboard opens or closes (owner 2026-12-14: the
-  // header moves again when it closes). For 1.5 s after a text box gains or loses focus, one line
-  // per frame in which something changed: page scroll, visual viewport (top/height), the layout
-  // viewport's height, the full-height chat layer (top/height) and what is under the header spot.
+
+  // For the Log: how the page moves while the keyboard opens or closes. For 1.5 s after a text box
+  // gains or loses focus, one line per frame in which something changed: page scroll, visual
+  // viewport (top/height), layout viewport height, the full-height chat layer and the comment bar
+  // (top/height), and what is under the header spot.
   let kbTrace = 0;
-  function traceDmKeyboard(why) {
-    if (!location.pathname.startsWith('/direct/') || typeof requestAnimationFrame !== 'function') return;
+  function traceKeyboard(why) {
+    if (typeof requestAnimationFrame !== 'function') return;
     const id = ++kbTrace, until = now() + 1500;
     let last = '', lines = 0;
     const step = () => {
@@ -924,42 +1017,20 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         const vv = window.visualViewport || {};
         const c = document.querySelector('[data-fr-top="full"]');
         const cr = c && c.getBoundingClientRect();
+        const br = cbar && cbar.bar.getBoundingClientRect();
         const h = document.elementFromPoint(innerWidth / 2, gapPx + 22);
         const s = 'scrollY ' + Math.round(scrollY) + ' vv ' + Math.round(vv.offsetTop || 0) + '/' + Math.round(vv.height || 0) +
-          ' clientH ' + document.documentElement.clientHeight + ' chat ' + (cr ? Math.round(cr.top) + '/' + Math.round(cr.height) : 'none') +
-          ' header ' + (h ? describeShort(h) + '@' + Math.round(h.getBoundingClientRect().top) : 'none') +
-          (document.documentElement.hasAttribute('data-fr-kb') ? ' pinned' : '');
+          ' clientH ' + document.documentElement.clientHeight + (cr ? ' chat ' + Math.round(cr.top) + '/' + Math.round(cr.height) : '') +
+          (br ? ' bar ' + Math.round(br.top) + '/' + Math.round(br.height) : '') +
+          ' header ' + (h ? describeShort(h) + '@' + Math.round(h.getBoundingClientRect().top) : 'none') + (kbUp ? ' kb' : '');
         if (s !== last && lines < 30) { last = s; lines++; log('kb trace (' + why + '):', s); }
         if (now() < until) requestAnimationFrame(step);
       } catch (_) {}
     };
     requestAnimationFrame(step);
   }
-  const isTextBox = (t) => t instanceof Element && t.matches('textarea,input,[contenteditable="true"],[role="textbox"]') && !t.closest('[data-fr-tune]');
-  document.addEventListener('focusout', (e) => { try { if (isTextBox(e.target)) traceDmKeyboard('close'); } catch (_) {} }, true);
-  // For the Log: what the page sees when a text box is focused (keyboard opening) on a DM page.
-  document.addEventListener('focusin', (e) => {
-    try {
-      if (!location.pathname.startsWith('/direct/') || !(e.target instanceof Element) || e.target.closest('[data-fr-tune]')) return;
-      if (isTextBox(e.target)) traceDmKeyboard('open');
-      setTimeout(() => {
-        try {
-          const vv = window.visualViewport || {};
-          const c = document.querySelector('[data-fr-top="full"]');
-          log('kb probe: vv top', Math.round(vv.offsetTop), 'h', Math.round(vv.height), 'innerH', innerHeight,
-            'clientH', document.documentElement.clientHeight, 'scrollY', Math.round(scrollY), 'pinned', document.documentElement.hasAttribute('data-fr-kb'),
-            'chat', c ? JSON.stringify(rectOf(c)) : 'none');
-          syncKeyboard();
-        } catch (_) {}
-      }, 700);
-    } catch (_) {}
-  }, true);
-  try {
-    if (window.visualViewport) {
-      visualViewport.addEventListener('resize', syncKeyboard);
-      visualViewport.addEventListener('scroll', syncKeyboard);
-    }
-  } catch (_) {}
+  document.addEventListener('focusin', (e) => { try { if (isTextBox(e.target)) traceKeyboard('open'); } catch (_) {} }, true);
+  document.addEventListener('focusout', (e) => { try { if (isTextBox(e.target)) traceKeyboard('close'); } catch (_) {} }, true);
 
   // ------------------------------------- UI: dismiss "open the app" popups
   // Instagram's web app keeps asking to switch to the native app. In a dialog/sheet whose text is
@@ -998,85 +1069,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // only text is "Use the app" (report 2026-12-09). Found by position (what sits just above the tab
   // bar) and its exact text; hidden, not clicked, so nothing on Instagram's side is triggered.
   const NAG_BANNER = /^(use the app|open (the )?(instagram )?app|get the (instagram )?app|open instagram|switch to the app)$/i;
-  // A comment box that Instagram's own comment list is drawn over (reports #3, #5, #9: the Reels
-  // comments sheet's list is laid out a screen tall from its top, so it covers the "Add a
-  // comment" box at the bottom). The box's branch is lifted above the covering sibling. Only boxes
-  // about comments, only when something else is on top at their centre; never on DMs.
-  const COMMENT_BOX = /comment/i;
-  let liftAncLogged = false;
-  function liftCommentBox() {
-    if (!document.body || NAG_NEVER.test(location.pathname) || typeof document.elementFromPoint !== 'function') return;
-    for (const e of document.querySelectorAll('textarea,input[type="text"],[contenteditable="true"],[role="textbox"]')) {
-      if (e.__frLift) continue;
-      const label = String(e.getAttribute('aria-label') || '') + ' ' + String(e.getAttribute('placeholder') || '');
-      if (!COMMENT_BOX.test(label) || e.closest('[data-fr-tune]')) continue;
-      const r = e.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= innerHeight) continue;
-      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (!top || top === e || e.contains(top)) continue;
-      if (top.contains(e)) { // its own ancestor is what's hit there: the box is cut off (fitCommentBox)
-        if (e.__frFit) continue;
-        if (fitCommentBox(e, r)) e.__frFit = true; // else tried again next time (the sheet may still be sliding in)
-        else if (!liftAncLogged) { liftAncLogged = true; log('comment box: its ancestor', describeShort(top), 'is on top at its centre, not fixed'); }
-        continue;
-      }
-      // The ancestor of the box whose parent also holds the covering element: lift that branch.
-      let a = e;
-      while (a.parentElement && a.parentElement !== document.body && !a.parentElement.contains(top)) a = a.parentElement;
-      if (!a.parentElement || a.parentElement === document.body || a.contains(top)) continue;
-      e.__frLift = true;
-      if (getComputedStyle(a).position === 'static') a.style.setProperty('position', 'relative', 'important');
-      a.style.setProperty('z-index', '3', 'important');
-      const now2 = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      log('comment box lifted above', describeShort(top), '->', now2 === e || (now2 && e.contains(now2)) ? 'now on top' : 'still covered by ' + describeShort(now2));
-    }
-  }
-  // Report #13: in the Reels comments sheet the scroll area (a box with overflow) ends 96 px (the
-  // top + bottom safe areas) above the bottom of the column inside it, and the "Add a comment" row
-  // sits at that column's bottom: laid out, but cut off. First the scroll area grows down to the
-  // column's bottom (never past the screen); if the box is still not on top, the column shrinks
-  // into the scroll area instead. Anything that doesn't bring the box on top is undone.
-  function fitCommentBox(e, r0) {
-    const hitsBox = () => {
-      const r = e.getBoundingClientRect();
-      const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return !!t && (t === e || e.contains(t));
-    };
-    let clip = null;
-    for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) {
-      if (getComputedStyle(n).overflowY === 'visible') continue;
-      if (n.getBoundingClientRect().bottom < r0.bottom - 1) { clip = n; break; }
-    }
-    if (!clip) return false;
-    const cb = clip.getBoundingClientRect();
-    const tall = []; // between the box and the scroll area: starts inside it, ends below it
-    for (let n = e.parentElement; n && n !== clip; n = n.parentElement) {
-      const b = n.getBoundingClientRect();
-      if (b.top < cb.bottom && b.bottom > cb.bottom + 1) tall.push(n);
-    }
-    if (!tall.length) return false;
-    const PROPS = ['height', 'max-height', 'min-height', 'box-sizing', 'flex'];
-    const save = (n) => PROPS.map((p) => [p, n.style.getPropertyValue(p), n.style.getPropertyPriority(p)]);
-    const undo = (n, s) => { for (const [p, v, pr] of s) { if (v) n.style.setProperty(p, v, pr); else n.style.removeProperty(p); } };
-    const want = Math.min(innerHeight, tall[tall.length - 1].getBoundingClientRect().bottom);
-    if (want > cb.bottom + 1) { // grow the scroll area
-      const s = save(clip);
-      clip.style.setProperty('box-sizing', 'border-box', 'important');
-      clip.style.setProperty('height', Math.round(cb.height + want - cb.bottom) + 'px', 'important');
-      clip.style.setProperty('max-height', 'none', 'important');
-      clip.style.setProperty('flex', '0 0 auto', 'important'); // a flex item's height comes from flex, not height
-      if (hitsBox()) { log('comment box: its scroll area', describeShort(clip), 'grew by', Math.round(want - cb.bottom), 'px, the box is on screen'); return true; }
-      undo(clip, s);
-    }
-    const saved = tall.map((n) => [n, save(n)]); // shrink the column into the scroll area
-    for (const n of tall) {
-      n.style.setProperty('max-height', Math.max(0, Math.round(cb.bottom - n.getBoundingClientRect().top)) + 'px', 'important');
-      n.style.setProperty('min-height', '0', 'important');
-    }
-    if (hitsBox()) { log('comment box: its column', describeShort(tall[tall.length - 1]), 'fitted into the scroll area, the box is on screen'); return true; }
-    for (const [n, s] of saved) undo(n, s);
-    return false;
-  }
   const describeShort = (n) => {
     if (!(n instanceof Element)) return String(n);
     let d = n.tagName.toLowerCase();
@@ -1133,15 +1125,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       const root = document.documentElement;
       if (!root || !document.body) return;
       const se = document.scrollingElement || root;
-      // A DM thread never scrolls as a page (its chat is a fixed layer), but while it loads the page
-      // can be taller than the screen (owner 2026-12-12: the page scroll still showed there). So it
-      // is always still, and its page can't scroll at all.
-      const dm = !!EFFECTS.noBounce && location.pathname.startsWith('/direct/t/');
-      if (dm !== root.hasAttribute('data-fr-nopage')) {
-        root.toggleAttribute('data-fr-nopage', dm);
-        if (dm && (scrollY || scrollX)) window.scrollTo(0, 0);
-      }
-      const still = !!EFFECTS.noBounce && (dm || se.scrollHeight <= (root.clientHeight || innerHeight) + 2);
+      // A locked page (a DM thread, even while it loads and is taller than the screen, owner
+      // 2026-12-12) is always still; the app keeps it from scrolling at all (syncPageLock).
+      syncPageLock();
+      const still = !!EFFECTS.noBounce && (pageLocked || se.scrollHeight <= (root.clientHeight || innerHeight) + 2);
       if (still !== root.hasAttribute('data-fr-still')) {
         root.toggleAttribute('data-fr-still', still);
         log('page bounce', still ? 'off (the page does not scroll)' : 'on');
@@ -1456,9 +1443,18 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
           return d;
         });
     } catch (_) {}
+    try { // the pinned comment bar (syncCommentBar), the keyboard and the page lock
+      out.chrome = { kbUp, pageLocked };
+      if (cbar) {
+        const s = cbar.bar.style;
+        Object.assign(out.chrome, { bar: describe(cbar.bar), placed: cbar.placed, off: s.getPropertyValue('--fr-cb'),
+          pad: s.getPropertyValue('--fr-cpad'), room: cbar.room ? describe(cbar.room) : null, noRoom: !!cbar.noRoom,
+          container: (() => { const c = containerOf(cbar.bar); return c ? describe(c) : null; })() });
+      }
+    } catch (_) {}
     return out;
   }
-  window.__friction.layout = () => { try { return layoutProbe(); } catch (e) { return { error: e && e.message }; } };
+  window.__friction.layout =() => { try { return layoutProbe(); } catch (e) { return { error: e && e.message }; } };
 
   // ------------------------------------------------ 2. delayed video start
   // Each new video shows a black loading screen with a spinner first.
@@ -1469,20 +1465,14 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // a reused element's new reel was taken for the old (released) one: it skipped its hold,
   // then 'loadstart' hid it again while it played, invisible.
   const srcOf = (el) => { try { return el.src || el.currentSrc || ''; } catch (_) { return ''; } };
-  // Video friction (holds, stalls, late audio): Reels. The feed only with tap-to-play switched on
-  // (owner 2026-12-12: "I don't want to see the lag on videos played in the feed for now").
-  const videoSurface = () => { const s = surface(); return s === 'reels' || (s === 'feed' && !!EFFECTS.feedTap); };
-  const tapMode = () => ACTIVE && EFFECTS.feedTap && surface() === 'feed';
+  // Video friction (holds, stalls, late audio): Reels only (owner 2026-12-12: "I don't want to see
+  // the lag on videos played in the feed for now"; feed tap-to-play removed, report #7).
+  const videoSurface = () => surface() === 'reels';
   const tail = (src) => (src ? String(src).split('?')[0].slice(-32) : '(no src)');
   const onScreen = (el) => { const r = mediaRect(el, clipsOf(el)); return r.w > 0 && r.h > 0; };
   const abortError = (why) => {
     const m = 'The play() request was interrupted by ' + why + '.';
     try { return new DOMException(m, 'AbortError'); } catch (_) { const e = new Error(m); e.name = 'AbortError'; return e; }
-  };
-  // What the browser itself throws when autoplay isn't allowed without a user gesture.
-  const notAllowed = () => {
-    const m = 'The request is not allowed by the user agent or the platform in the current context.';
-    try { return new DOMException(m, 'NotAllowedError'); } catch (_) { const e = new Error(m); e.name = 'NotAllowedError'; return e; }
   };
   let origPlay, origPause, holdSeq = 0;
 
@@ -1621,14 +1611,14 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     wrapMediaProp('muted', mutedHook, mutedView);
   } catch (_) {}
 
-  // A hold is one play() request being delayed: { id, src, tok, timer, waiting, promise, ... }.
+  // A hold is one play() request being delayed: { id, src, tok, timer, promise, ... }.
   // Every play() for that element during the hold gets the same promise; pause() cancels it
   // and, like native play(), rejects it with an AbortError. The old code kept handing a
   // cancelled hold's promise to the *next* play(): that hold then ended without playing and
   // resolved anyway, so Instagram believed the reel was playing and never asked again
   // (the "stuck after the loading lag until I scroll away and back" bug).
   function newHold(el, src) {
-    const h = { id: ++holdSeq, src, tok: (el.__frTok = (el.__frTok || 0) + 1), timer: 0, waiting: false, surface: surface() };
+    const h = { id: ++holdSeq, src, tok: (el.__frTok = (el.__frTok || 0) + 1), timer: 0, surface: surface() };
     h.promise = new Promise((res, rej) => { h.resolve = res; h.reject = rej; });
     h.promise.catch(() => {}); // a cancelled hold must never surface as an unhandled rejection
     el.__frHold = h;
@@ -1641,7 +1631,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     const last = el.__frLast;
     const resumed = !!(last && last.src === h.src);
     const d = resumed ? Math.max(0, last.until - now()) : delay(spec);
-    h.waiting = false;
     h.timed = true;
     el.__frLast = { src: h.src, until: now() + d };
     log('hold #' + h.id, 'start', d | 0, 'ms', label + (resumed ? ' (resumed)' : ''), tail(h.src));
@@ -1887,7 +1876,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         return;
       }
       // Instagram is a SPA: the element can outlive a navigation. A hold started on one surface
-      // never plays on another (e.g. a feed tap hold ending after a jump to DMs).
+      // never plays on another (e.g. a hold ending after a jump to DMs).
       if (!stillThere(h)) {
         endPreload(el, h);
         hideOverlay(el);
@@ -1979,8 +1968,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         }
         if (!ACTIVE || !videoSurface()) { el.setAttribute('data-fr-ok', ''); return origPlay.apply(el, arguments); }
         const src = srcOf(el);
-        const tap = tapMode();
-        if (released.get(el) === src || (!tap && !EFFECTS.videoStart)) {
+        if (released.get(el) === src || !EFFECTS.videoStart) {
           el.setAttribute('data-fr-ok', '');
           const p = origPlay.apply(el, arguments);
           scheduleStall(el);
@@ -1993,22 +1981,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
             h.src = src;
             if (h.timed) preload(el, h); // the new source loads behind the hold too
           }
-          if (h.waiting && tappedRecently(el)) timeHold(el, h, T.feedTapHold, 'feed tap');
           return h.promise;
         }
-        if (tap && !tappedRecently(el)) {
-          // Feed: no autoplay. Refuse it the way the browser's own autoplay block does
-          // (NotAllowedError), so Instagram treats the video as paused and shows its own play
-          // button; one tap then loads (feedTapHold) and plays. A pending promise made Instagram
-          // think it was playing, so the first tap paused it and it took two taps to play.
-          if (now() - (el.__frBlockLog || 0) > 5000) {
-            el.__frBlockLog = now();
-            log('feed autoplay refused (NotAllowedError), waiting for a tap', tail(src));
-          }
-          return Promise.reject(notAllowed());
-        }
         const nh = newHold(el, src);
-        timeHold(el, nh, tap ? T.feedTapHold : T.videoStart, tap ? 'feed tap' : 'video');
+        timeHold(el, nh, T.videoStart, 'video');
         return nh.promise;
       } catch (_) {
         return origPlay.apply(el, arguments);
@@ -2026,78 +2002,13 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         // hold's rate-0 preload arriving after a pause() cancelled that hold: holding it again
         // would start a video Instagram had just paused.)
         if (el.paused) return;
-        if (!tapMode() && !EFFECTS.videoStart) return;
+        if (!EFFECTS.videoStart) return;
         el.pause();
         const p = el.play();
         if (p && p.catch) p.catch(() => {});
       } catch (_) {}
     }, true);
   } catch (_) {}
-
-  // ------------------------------------------- 2b. feed: tap to play
-  // On the feed, videos don't autoplay: they show their thumbnail until tapped. A tap (a click,
-  // or a pointerup that barely moved, so a scroll never counts) inside a video's on-screen box
-  // starts a feedTapHold loading screen, then the video plays. We only listen: Instagram's
-  // own tap handling (mute toggle etc.) runs as usual, and once a video plays, taps on it are
-  // none of our business.
-  const TAP_WINDOW_MS = 1500; // an Instagram play() this soon after a tap counts as the user's
-  const tappedRecently = (el) => now() - (el.__frTapAt || 0) < TAP_WINDOW_MS;
-  let downX = 0, downY = 0, downAt = 0;
-  function videoAt(x, y) {
-    for (const v of document.querySelectorAll('video')) {
-      const r = mediaRect(v, clipsOf(v));
-      if (r.w > 0 && r.h > 0 && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return v;
-    }
-    return null;
-  }
-  // Never a video tap: navigation / tab bars, headers, menus, dialogs, share sheets, our panels.
-  const NOT_MEDIA = 'nav,header,[role="navigation"],[role="tablist"],[role="tab"],[role="banner"],' +
-    '[role="dialog"],[role="alertdialog"],[role="menu"],[role="menuitem"],[aria-modal="true"],[data-fr-tune],[data-fr-tapui]';
-  // The video the user actually tapped, or null. Being inside the video's box isn't enough:
-  // a tab bar, sticky header or menu can lie over part of it. The topmost element at the point
-  // must be the video itself, or share a container with it that fits within the video's box
-  // (Instagram stacks its own tap/mute layers over the video inside the media box; a menu or
-  // bar only meets the video much higher up, in the post or the page).
-  function tappedVideo(x, y, target) {
-    const bad = (n) => !!(n && n.closest && n.closest(NOT_MEDIA));
-    if (bad(target) || (panel && target && panel.contains(target))) return null;
-    const el = videoAt(x, y);
-    if (!el) return null;
-    const hit = document.elementFromPoint(x, y);
-    if (!hit || bad(hit)) return null;
-    if (hit === el) return el;
-    let lca = hit;
-    while (lca && !lca.contains(el)) lca = lca.parentElement;
-    if (!lca) return null;
-    const a = lca.getBoundingClientRect(), b = el.getBoundingClientRect(), tol = 8;
-    const inside = a.left >= b.left - tol && a.top >= b.top - tol && a.right <= b.right + tol && a.bottom <= b.bottom + tol;
-    return inside ? el : null;
-  }
-  function onTap(x, y, target) {
-    try {
-      if (!tapMode()) return;
-      const el = tappedVideo(x, y, target);
-      if (!el) return;
-      const t = now();
-      if (t - (el.__frTapAt || 0) < 400) return; // pointerup + click of the same tap
-      el.__frTapAt = t;
-      if (released.get(el) === srcOf(el)) return; // already playing: pass straight through
-      const h = el.__frHold;
-      if (h && !h.waiting) return; // already loading
-      if (h) { timeHold(el, h, T.feedTapHold, 'feed tap'); return; }
-      // Instagram hadn't asked to play it (or paused it): the tap is the request.
-      timeHold(el, newHold(el, srcOf(el)), T.feedTapHold, 'feed tap');
-    } catch (_) {}
-  }
-  document.addEventListener('pointerdown', (e) => {
-    try { downX = e.clientX; downY = e.clientY; downAt = now(); } catch (_) {}
-  }, true);
-  document.addEventListener('pointerup', (e) => {
-    try {
-      if (Math.hypot(e.clientX - downX, e.clientY - downY) < 10 && now() - downAt < 600) onTap(e.clientX, e.clientY, e.target);
-    } catch (_) {}
-  }, true);
-  document.addEventListener('click', (e) => { try { onTap(e.clientX, e.clientY, e.target); } catch (_) {} }, true);
 
   // ------------------------------------------- 6. mid-video buffering
   // Stalls arrive as a Poisson process over playback time; the rate rises with the
@@ -2990,9 +2901,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     'T.stallRateMax': ['most stalls per second', 0.01],
     'T.loadingTint': ['0-1, darkness over a loading video', 0.05],
     'T.bufferTint': ['0-1, darkness over a buffering video', 0.05],
-    'T.feedTapHold.base': ['ms, feed: hold after tapping a video', 100],
-    'T.feedTapHold.floor': ['ms, shortest feed tap hold', 50],
-    'T.feedTapHold.cap': ['ms, longest feed tap hold', 100],
     'T.heavyScroll.enabled': ['feed: scrolling gets heavier over the session'],
     'T.heavyScroll.normal': ['scroll deceleration off the feed / at start (iOS normal 0.998)', 0.001],
     'T.heavyScroll.heaviest': ['lowest deceleration = heaviest (iOS fast 0.99)', 0.001],
@@ -3234,7 +3142,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       btn('Save', 'save', () => {
         const next = {}, bad = [];
         for (const [key, inp] of inputs) {
-          if (key.startsWith('effects.')) { if (inp.checked !== !EFFECT_OFF[key.slice(8)]) setPath(next, key, inp.checked); continue; }
+          if (key.startsWith('effects.')) { if (!inp.checked) setPath(next, key, false); continue; }
           if (key === 'uiScale') {
             if (inp.value.trim() === '') continue;
             const v = parseFloat(inp.value);

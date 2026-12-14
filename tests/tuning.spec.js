@@ -59,8 +59,8 @@ test.describe('tuning panel', () => {
       .map((b) => b.getBoundingClientRect()).filter((r) => r.width < 44 || r.height < 44).length, panelSel);
     expect(small).toBe(0);
     // Every tunable is there, nested ones included, plus ALPHA / SIGMA / intensity / effects.
-    for (const k of ['T.videoStart.base', 'T.stall.cap', 'T.stallRateK', 'T.bufferTint', 'T.feedTapHold.floor',
-      'T.heavyScroll.enabled', 'T.heavyScroll.perMin', 'ALPHA', 'SIGMA', 'intensity', 'effects.stall', 'effects.feedTap']) {
+    for (const k of ['T.videoStart.base', 'T.stall.cap', 'T.stallRateK', 'T.bufferTint',
+      'T.heavyScroll.enabled', 'T.heavyScroll.perMin', 'ALPHA', 'SIGMA', 'intensity', 'effects.stall', 'effects.commentBar']) {
       expect(await page.locator(field(k)).count(), k).toBe(1);
     }
     const info = await page.locator('[data-fr-tune="info"]').textContent();

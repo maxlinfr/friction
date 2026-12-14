@@ -19,7 +19,7 @@ them. Changing one is a conversation with the owner, not an implementation detai
    loading hold. On Reels the video stays visible: its frozen first frame under our loading overlay
    is the loading screen (owner decision 2026-12-09; hiding it showed Instagram's thumbnail and then
    a blank). When the hold ends, the video plays at once: the real loading happened behind the
-   overlay. The feed works the same way (tap-to-play was dropped on 2026-12-10, see below).
+   overlay. (The feed has no video friction for now, see below.)
 
 ## Prospective: friction redesign (agreed direction, not implemented)
 The current engine still uses the time-based ramp above. This is where it's heading. The numbers
@@ -48,8 +48,8 @@ principle 4's "grows with time on the surface".
 **Decided 2026-12-01, being built in the current round**
 - ~~**Feed videos are tap-to-play.**~~ **Dropped 2026-12-10 (owner, report #7):** Instagram's own
   tap pauses a feed video, so it took several taps to play. Feed videos now autoplay through the
-  normal loading hold, like Reels. Tap-to-play is still in the tuning panel ("Feed: no autoplay"),
-  off by default.
+  normal loading hold, like Reels. The tap-to-play code was removed on 2026-12-14 (it's in git
+  history).
 - **No video friction on the feed, for now** (owner 2026-12-12): feed videos play straight away,
   with no loading hold or buffering. Reels keep it. Load-more holds on the feed stay.
 - **The loading overlay covers only the video's visible area,** never the rest of the post.
@@ -57,6 +57,17 @@ principle 4's "grows with time on the surface".
   scroll back to it, like cached content on a slow connection. Friction targets *new* content;
   rewatching isn't the doomscroll loop. Mid-video buffering still applies. If Instagram has recycled
   the player, a fresh hold is fine, since it reads as the cache being cleared.
+- **App chrome, not page tweaks** (owner 2026-12-14). Parts that belong to the app are handled like
+  app chrome instead of patched one Instagram layout at a time:
+  - *Comment bar:* Instagram's own "Add a comment" bar (emoji row, @-suggestions, Reply, Post all
+    still Instagram's) is pinned to the bottom of the screen: above the tab bar, above the keyboard
+    when it is up, else above the home indicator. It never scrolls away, and the list keeps room for
+    it. In the Reels sheet it moves with the sheet when dragged. Only styled, never moved in the DOM.
+    In the app only ("UI: comment bar" in the tuning panel).
+  - *Page lock:* a page that is one fixed screen (a DM thread, a post's comments page) never scrolls
+    as a page; the app holds it at the top natively. Their lists scroll inside.
+  - *Considered:* a fully native comment bar (always robust, but loses Instagram's emoji row and
+    @-suggestions). Kept in reserve if the pinned bar keeps breaking.
 - **Heavy scrolling on the feed** means momentum, not recoil. Each flick glides less far as friction
   builds, so covering the same distance takes more swipes, while dragging still tracks the finger
   1:1. It's done through the native scroll view's deceleration rate. Off by default until the owner
@@ -64,11 +75,10 @@ principle 4's "grows with time on the surface".
 - **Full screen on Reels and stories only.** There, the content runs under the Dynamic Island,
   top to bottom. Every other page starts below the status bar, so Instagram's header never covers
   the clock.
-  - *How:* the web view is full screen and is not resized, with one exception: in a DM thread
-    (`/direct/`) it shrinks to sit above the keyboard, animated with the keyboard's own curve, so iOS
-    shouldn't pan the page and the chat header shouldn't dip (to verify on the phone, round 2).
-    Elsewhere a native resize makes the page
-    slide and bounce, so Reels comments and Explore search keep the full-bleed behaviour.
+  - *How:* the web view is full screen. When the keyboard is up, on every page, it shrinks to sit
+    above the keyboard, animated with the keyboard's own curve, so iOS never pans the page (the pan
+    misplaced the caret and carried headers along; DMs since round 2, every page since 2026-12-14).
+    The app tells the engine the keyboard state; the tab bar steps aside while it is up.
   - On non-Reels pages the engine leaves a gap the size of the top inset, filled with a strip in
     Instagram's own page colour (dark mode is rgb 12,16,20, not black).
   - It moves top bars down and pads full-height screens (DMs) inside their own box, so the
