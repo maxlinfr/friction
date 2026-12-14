@@ -108,7 +108,7 @@ const rect = (page, sel) => page.evaluate((sel) => {
   const r = e.getBoundingClientRect();
   return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
 }, sel);
-// Instagram may see a tap's down (and gets a cancel for it), never the rest of a tap.
+// Instagram may see a tap's down, never the rest of a tap (nor a cancel in its place).
 const noTapEnd = (seen) => {
   for (const t of ['pointerup', 'touchend', 'mousedown', 'mouseup', 'click', 'dblclick']) expect(seen[t], t).toBeUndefined();
 };
@@ -147,7 +147,8 @@ test('single tap: paused after the double-tap window, our overlay shown, Instagr
   expect(s.mutes).toBe(0);
   noTapEnd(s.seen); // the end of the tap never reached Instagram's tap layer
   expect(s.seen.pointerdown).toBe(1); // the start did (its swiping needs every down)...
-  expect(s.seen.pointercancel).toBe(1); // ...followed by a cancel
+  expect(s.seen.pointercancel).toBeUndefined(); // ...and no cancel of ours: Instagram took one as a tap's end and flashed its mute icon (#8, #16, #17)
+  expect(s.seen.touchcancel).toBeUndefined();
   expect(s.likes).toBe(0);
   expect(s.hearts).toBe(0);
   // Over the video's box; play symbol centred, sound button 16 px above it; only they take taps.

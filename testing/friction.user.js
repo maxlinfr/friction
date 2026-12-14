@@ -82,6 +82,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     noBounce: 'UI: no page bounce on pages that don\'t scroll',
     doubleTap: 'UI: Reels taps like the app (tap = pause, double tap = like)',
     commentBar: 'UI: comment bar pinned like the app (in the app only)',
+    soundOn: 'UI: feed and Reels videos start with sound (in the app only)',
   };
   const applyEffects = () => {
     for (const k in EFFECT_NAMES) {
@@ -2192,6 +2193,72 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     } catch (_) {}
   }, true);
 
+  // ------------------------------------------- UI: videos start with sound
+  // Not friction (owner 2026-12-14): feed and Reels videos play with sound, like the app. Instagram's
+  // web player starts muted (Safari's autoplay rule; the app allows sound without a tap). When a
+  // video starts and Instagram thinks it is muted, Instagram's own sound toggle on that video is
+  // pressed (the same synthetic tap as our sound button), so its global state and its icon stay in
+  // step and later videos follow by themselves. If there is no toggle, or the video is still muted
+  // SOUND_CHECK_MS later, the video itself is unmuted. A mute the user chooses (the sound going off
+  // within SOUND_USER_MS of their own touch) is kept until the app is reopened. In the app only.
+  const SOUND_CHECK_MS = 150, SOUND_USER_MS = 1000, SOUND_KEY = '__fr_soundoff';
+  const SOUND_ICON = 'svg[aria-label="Audio is muted"]';
+  let soundUserOff = false, lastTouch = 0, soundBusyUntil = 0;
+  try { soundUserOff = sessionStorage.getItem(SOUND_KEY) === '1'; } catch (_) {}
+  const soundLogged = {};
+  const soundLog = (key, ...a) => { if (soundLogged[key]) return; soundLogged[key] = true; log(...a); };
+  const soundSurface = () => EFFECTS.soundOn && hasApp() && (surface() === 'feed' || surface() === 'reels');
+  // Instagram's toggle for this video: its "Audio is muted" icon's button, on the video.
+  function soundToggleFor(el) {
+    const vr = el.getBoundingClientRect();
+    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 10; n = n.parentElement, i++) {
+      for (const icon of n.querySelectorAll(SOUND_ICON)) {
+        const btn = icon.closest('button,[role="button"]') || icon.parentElement;
+        const r = btn && btn.getBoundingClientRect();
+        if (r && r.width > 0 && r.height > 0 && r.left < vr.right && r.right > vr.left && r.top < vr.bottom && r.bottom > vr.top) return btn;
+      }
+    }
+    return null;
+  }
+  function autoSound(el) {
+    if (!soundSurface() || soundUserOff || !el.isConnected || !el.muted) return; // el.muted: Instagram's view
+    const r = el.getBoundingClientRect();
+    if (r.width < innerWidth * 0.5 || r.bottom <= 0 || r.top >= innerHeight) return; // not the one being watched
+    const key = el.currentSrc || el.src || '';
+    if (el.__frSoundKey === key) return; // once per video
+    el.__frSoundKey = key;
+    soundBusyUntil = now() + SOUND_CHECK_MS + 300;
+    const btn = soundToggleFor(el);
+    if (btn) {
+      el.__frSoundUntil = now() + SOUND_CHECK_MS + 300; // Instagram's writes from this press go through
+      const b = btn.getBoundingClientRect();
+      tapReplay(btn, b.left + b.width / 2, b.top + b.height / 2);
+    }
+    setTimeout(() => {
+      try {
+        if (!el.muted) { soundLog('ig', 'sound on: through Instagram\'s own toggle'); return; }
+        el.muted = false; // through our wrapper: a loading hold keeps it until the release
+        soundLog(btn ? 'direct' : 'notoggle', 'sound on:', btn ? 'Instagram\'s toggle didn\'t change it,' : 'no toggle found,', 'unmuted the video itself');
+      } catch (_) {}
+    }, SOUND_CHECK_MS);
+  }
+  document.addEventListener('playing', (e) => { try { if (e.target instanceof HTMLMediaElement) autoSound(e.target); } catch (_) {} }, true);
+  addEventListener('pointerdown', (e) => { try { if (e.isTrusted) lastTouch = now(); } catch (_) {} }, { capture: true, passive: true });
+  // The user's own choice: the sound changed soon after their touch, not by us.
+  function soundChoice(off, how) {
+    if (off === soundUserOff) return;
+    soundUserOff = off;
+    try { if (off) sessionStorage.setItem(SOUND_KEY, '1'); else sessionStorage.removeItem(SOUND_KEY); } catch (_) {}
+    log('sound: turned', off ? 'off by the user (videos stay muted until the app is reopened)' : 'on by the user', how);
+  }
+  document.addEventListener('volumechange', (e) => {
+    try {
+      const el = e.target;
+      if (!(el instanceof HTMLMediaElement) || el.__frMuting || now() < soundBusyUntil || now() - lastTouch > SOUND_USER_MS) return;
+      soundChoice(!!rawGet(el, 'muted'), '(Instagram\'s control)');
+    } catch (_) {}
+  }, true);
+
   // --------------------------------------------------- 4. colour drains out
   // After a 5-minute grace period, saturation falls ~1.2%/min to a floor of 55%.
   // Leaving the surface fades back over 2s so it never "snaps".
@@ -2251,8 +2318,11 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // Instagram must not get the end of a tap on the video area, but it must get every swipe whole.
   // In the capture phase on window (the first listener there is), for targets dtReelAt accepts:
   //   - pointerdown / touchstart and all moves: always passed (Instagram's swiping needs them).
-  //   - pointerup / touchend: passed for a swipe. For a tap, swallowed (stopImmediatePropagation),
-  //     and Instagram gets a synthetic pointercancel + touchcancel instead (tapCancelFor).
+  //   - pointerup / touchend: passed for a swipe. For a tap, swallowed (stopImmediatePropagation).
+  //     Instagram gets nothing in its place: a synthetic pointercancel / touchcancel (until
+  //     2026-12-14) was taken by Instagram as the end of a tap and toggled its mute, flashing its
+  //     mute icon on every tap (reports #8, #12, #16, #17: "muted=… during pointerup, after the
+  //     tap, up kept from Instagram", i.e. caused by our own code in that pointerup).
   //   - pointercancel / touchcancel: passed.
   //   - mousedown / mouseup / click / dblclick (compat events, after a tap only): swallowed, and
   //     preventDefault on click / dblclick.
@@ -2586,6 +2656,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
           rawSet(el, 'muted', !before);
           log('tap: sound', before ? 'on' : 'off', 'via the video (fallback)');
         } else log('tap: sound', rawGet(el, 'muted') ? 'off' : 'on', 'via Instagram');
+        soundChoice(!!rawGet(el, 'muted'), '(our sound button)');
         if (el.__frUP === up) tapIcon(up, !!rawGet(el, 'muted'));
       } catch (_) {}
     }, 100);
@@ -2743,26 +2814,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   }
   // Instagram sees every down / move / up of a swipe (its Reels swiping needs them: hiding the
   // downs and ups broke swiping, 2026-12-09). Only once a gesture is decided to be a tap are its
-  // remaining events (up, touchend, the compat mouse events and click) kept from Instagram, and
-  // Instagram is told the gesture was cancelled (synthetic pointercancel / touchcancel on the
-  // same target), so nothing it started on the down (a long press, a tap) carries on.
+  // remaining events (up, touchend, the compat mouse events and click) kept from Instagram.
   const tapIsOurs = (w) => !!w && w.kind !== 'reel'; // our overlay's buttons: never Instagram's
-  function tapCancelFor(g) {
-    const tg = g.target;
-    if (!tg || !tg.isConnected) return;
-    try {
-      const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
-      tg.dispatchEvent(new PE('pointercancel', { bubbles: true, cancelable: false, composed: true, view: window,
-        pointerId: g.id, pointerType: 'touch', isPrimary: true, clientX: g.x, clientY: g.y }));
-    } catch (_) {}
-    try {
-      if (typeof TouchEvent !== 'function') return;
-      let list = [];
-      try { if (typeof Touch === 'function') list = [new Touch({ identifier: g.touchId || 0, target: tg, clientX: g.x, clientY: g.y })]; } catch (_) {}
-      tg.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true, cancelable: false, composed: true, view: window,
-        touches: [], targetTouches: [], changedTouches: list }));
-    } catch (_) {}
-  }
   // Decides once whether the gesture was a tap, and acts on it. Later events of it ask again.
   function tapDecide(g, x, y) {
     if (g.done) return g.tap;
@@ -2777,7 +2830,6 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     }
     try {
       if (g.kind === 'reel') {
-        tapCancelFor(g);
         const v = g.reel.video;
         // The sound changed anyway: not through the muted property, so nothing could hold it back.
         if (v && !!rawGet(v, 'muted') !== g.muted0 && !tapMuteLogged) {
@@ -2863,8 +2915,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   addEventListener('touchstart', (e) => {
     try {
       if (!e.isTrusted || !tapOn()) return;
-      const g = tapG, t = e.changedTouches && e.changedTouches[0];
-      if (g && !g.done && t) g.touchId = t.identifier;
+      const g = tapG;
       if (e.touches && e.touches.length > 1 && g && !g.done) { g.moved = true; tapNotTap(g, 'a second finger'); }
       if (g && !g.done ? tapIsOurs(g) : tapIsOurs(tapWhat(e))) e.stopImmediatePropagation();
     } catch (_) {}
