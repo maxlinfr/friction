@@ -371,7 +371,9 @@
       '[data-fr-fit]{height:var(--fr-fit) !important;max-height:var(--fr-fit) !important;min-height:0 !important;' +
         'flex:0 0 auto !important;box-sizing:border-box !important}' +
       // The comment bar's column keeps room under the bar for the bottom gap (see fitBar).
-      '[data-fr-cpad]{padding-bottom:calc(var(--fr-pb0,0px) + var(--fr-cpad,0px)) !important}';
+      '[data-fr-cpad]{padding-bottom:calc(var(--fr-pb0,0px) + var(--fr-cpad,0px)) !important}' +
+      // The Reels comments sheet, moved down onto the bottom line (see placeSheet).
+      '[data-fr-drop]{translate:0 var(--fr-drop,0px) !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -574,7 +576,17 @@
   // microtask, before the next paint) so it never shows a frame of its original height/colour.
   // Anything else waits at least 250 ms between checks, to stay cheap on a busy page.
   // Shared with the status-bar gap below (started by whichever of the two is on).
-  let dockObs = null, lastObs = 0;
+  let dockObs = null, lastObs = 0, obsTrail = 0;
+  // The checks a page change needs. A burst of changes inside the 250 ms window still gets one run
+  // at its end (review 2026-12-14: without it, the last change of a burst, such as the comments
+  // sheet opening, waited for the 1 s tick).
+  function obsSync() {
+    lastObs = now();
+    syncDock(false);
+    dismissAppNag();
+    syncBottomGap();
+    syncCommentBar();
+  }
   function watchDock() {
     if (dockObs || !document.body || typeof MutationObserver !== 'function') return;
     dockObs = new MutationObserver((ms) => {
@@ -590,12 +602,11 @@
           (m.target === tabBar || tabBar.contains(m.target)));
         if (lost || inBar) { syncDock(true); return; }
         const t = now();
-        if (t - lastObs < 250) return;
-        lastObs = t;
-        syncDock(false);
-        dismissAppNag();
-        syncBottomGap();
-        syncCommentBar();
+        if (t - lastObs < 250) {
+          if (!obsTrail) obsTrail = setTimeout(() => { obsTrail = 0; try { obsSync(); } catch (_) {} }, 250 - (t - lastObs));
+          return;
+        }
+        obsSync();
       } catch (_) {}
     });
     dockObs.observe(document.body, { childList: true, subtree: true });
@@ -638,6 +649,8 @@
       // A DM thread's composer stays off the screen's bottom edge (syncBottomGap): the same kind of
       // border at the bottom, so the chat above it shrinks instead of being covered.
       'html[data-fr-gap][data-fr-dmgap] [data-fr-top="full"]{border-bottom:var(--fr-botgap,0px) solid transparent !important}' +
+      // ...easing in and out with the keyboard rather than snapping (DESIGN.md: fade, never snap).
+      G + '[data-fr-top="full"]{transition:border-bottom-width .25s ease}' +
       // z-index 11: above page content (Instagram's nav row is z 11, earlier in the DOM) and moved
       // headers (z 1), below Instagram's modal portals (z 12), so a popup's dimming covers the
       // status bar too. Hidden, not display:none, so its height (the resolved inset) can be read.
@@ -823,9 +836,11 @@
   window.__friction.setKeyboard = (up, height) => {
     try {
       up = !!up;
-      kbLeaving = false;
+      const early = kbLeaving || kbComing;
+      kbLeaving = kbComing = false;
       clearTimeout(kbLeaveTimer);
-      if (up === kbUp) return;
+      clearTimeout(kbComingTimer);
+      if (up === kbUp) { if (early) { syncBottomGap(); syncCommentBar(); } return; }
       kbUp = up;
       log('keyboard (from the app):', up ? 'up, ' + Math.round(Number(height) || 0) + ' pt' : 'down');
       document.documentElement.toggleAttribute('data-fr-kbup', up);
@@ -839,10 +854,35 @@
   // a tap elsewhere): the bottom gap comes back right then, not when the app's message arrives.
   // Waiting let the composer drop to the screen's edge and jump back up (owner 2026-12-14). If the
   // keyboard stays up after all, the app never says "down" and this lapses after KB_LEAVE ms.
+  // The same on the way up (review 2026-12-14): the gap goes when a text box gains focus, not when
+  // the app's "up" arrives (the composer rose with the view, then dropped 23 px onto the keyboard).
+  // A refocus cancels a pending "leaving"; each guess lapses after KB_LEAVE ms if the app never
+  // confirms it (no keyboard after all, or outside the app).
   const KB_LEAVE = 1000;
-  let kbLeaving = false, kbLeaveTimer = 0;
+  let kbLeaving = false, kbLeaveTimer = 0, kbComing = false, kbComingTimer = 0;
+  const kbResync = () => { try { syncBottomGap(); syncCommentBar(); } catch (_) {} };
+  document.addEventListener('focusin', (e) => {
+    try {
+      if (!isTextBox(e.target)) return;
+      const was = kbLeaving;
+      kbLeaving = false;
+      clearTimeout(kbLeaveTimer);
+      if (!kbUp && hasApp()) {
+        kbComing = true;
+        clearTimeout(kbComingTimer);
+        kbComingTimer = setTimeout(() => { kbComing = false; kbResync(); }, KB_LEAVE);
+      }
+      if (was || kbComing) kbResync();
+    } catch (_) {}
+  }, true);
   document.addEventListener('focusout', (e) => {
     try {
+      if (kbComing && isTextBox(e.target) && !isTextBox(e.relatedTarget)) { // left before the keyboard came
+        kbComing = false;
+        clearTimeout(kbComingTimer);
+        kbResync();
+        return;
+      }
       if (!kbUp || !isTextBox(e.target) || isTextBox(e.relatedTarget)) return;
       kbLeaving = true;
       clearTimeout(kbLeaveTimer);
@@ -864,7 +904,7 @@
   const BOTTOM_GAP = 23;
   let sabProbe = null, botGap = -1;
   function bottomGap() {
-    if ((kbUp && !kbLeaving) || !hasApp() || !document.body) return 0;
+    if ((kbUp && !kbLeaving) || kbComing || !hasApp() || !document.body) return 0;
     if (!sabProbe || !sabProbe.isConnected) {
       sabProbe = sabProbe || document.createElement('div');
       sabProbe.setAttribute('aria-hidden', 'true');
@@ -883,7 +923,7 @@
       if (g !== botGap) {
         botGap = g;
         root.style.setProperty('--fr-botgap', g + 'px');
-        log('bottom gap:', g ? g + ' px' : 'none', kbLeaving ? '(keyboard going down)' : kbUp ? '(keyboard up)' : '');
+        log('bottom gap:', g ? g + ' px' : 'none', kbLeaving ? '(keyboard going down)' : kbComing ? '(keyboard coming up)' : kbUp ? '(keyboard up)' : '');
       }
       root.toggleAttribute('data-fr-dmgap', g > 0 && !!EFFECTS.gap && location.pathname.startsWith('/direct/t/'));
     } catch (_) {}
@@ -896,7 +936,9 @@
   const LOCK_PAGE = /^\/(direct\/t\/|(p|reel)\/[^/]+\/comments\/?$)/;
   let pageLocked = false; // the app starts unlocked (and unlocks on every page load)
   function syncPageLock() {
-    const lock = !!EFFECTS.noBounce && LOCK_PAGE.test(location.pathname);
+    // Also while a comments sheet is open (Reels): the page scrolled 45-373 px under it when the
+    // keyboard opened and bounced back when it closed, moving the whole sheet (#19, #20).
+    const lock = !!EFFECTS.noBounce && (LOCK_PAGE.test(location.pathname) || !!(cbar && cbar.sheet));
     if (lock === pageLocked) return;
     pageLocked = lock;
     post({ type: 'page', lock });
@@ -944,7 +986,9 @@
     if (!c) return;
     for (const n of c.chain) clearFit(n);
     clearPad(c.chain[0]);
+    if (c.frame) clearDrop(c.frame);
     log('comment bar let go (' + why + ')');
+    syncPageLock();
   }
   function syncCommentBar() {
     try {
@@ -954,9 +998,10 @@
       if (!cbar) {
         const f = findCommentBar();
         if (!f) return;
-        cbar = Object.assign(f, { placed: false });
+        cbar = Object.assign(f, { placed: false, sheet: !!f.frame && getComputedStyle(f.frame).position !== 'fixed' });
         log('comment bar found:', describeShort(f.bar), JSON.stringify(rectOf(f.bar)), 'in', f.frame ? describeShort(f.frame) : 'the page',
           '; sized:', f.chain.map(describeShort).join(' < '));
+        syncPageLock();
       }
       fitBar();
     } catch (_) {}
@@ -998,48 +1043,78 @@
     n.style.removeProperty('--fr-cpad');
     n.style.removeProperty('--fr-pb0');
   };
+  // Reels comments sheet placement (reports #18-#20). Instagram lays the sheet out for Safari's
+  // bottom toolbar: open, its column (and the bar) ends 96 px above the screen's bottom. Nothing
+  // inside it is changed; the whole sheet is moved down instead, with the CSS `translate`
+  // property: it adds to Instagram's own `transform`, so Instagram's slide and drag still run, and
+  // taps land where it is drawn. It goes down until its column ends on the bottom line (screen
+  // bottom less the bottom gap; the keyboard's top). The amount depends only on where Instagram
+  // rests the open sheet, which is learned the first time (stored) and applied the moment a sheet
+  // appears, so it slides in already in place. Re-measured whenever the sheet has rested for
+  // SHEET_STILL_FRAMES frames with no finger on the screen (one rect read per frame while a sheet
+  // is open; nothing is written unless the amount changes). Never moves a sheet up.
+  const SHEET_REST_KEY = '__fr_sheetrest', SHEET_STILL_FRAMES = 3;
+  let sheetRest = null, fingers = 0;
+  try { const v = parseFloat(localStorage.getItem(SHEET_REST_KEY)); if (v >= 0) sheetRest = v; } catch (_) {}
+  addEventListener('touchstart', (e) => { try { fingers = e.touches ? e.touches.length : 1; } catch (_) {} }, { capture: true, passive: true });
+  for (const t of ['touchend', 'touchcancel']) {
+    addEventListener(t, (e) => { try { fingers = e.touches ? e.touches.length : 0; } catch (_) {} }, { capture: true, passive: true });
+  }
+  const clearDrop = (f) => { if (f.hasAttribute('data-fr-drop')) { f.removeAttribute('data-fr-drop'); f.style.removeProperty('--fr-drop'); } };
+  function placeSheet(c, restTop) {
+    const fr = c.frame.getBoundingClientRect(), col = c.chain[0].getBoundingClientRect();
+    const colEnd = col.bottom - fr.top; // inside the sheet
+    const room = Math.max(0, col.bottom - c.bar.getBoundingClientRect().bottom); // the bar's own space below it
+    const vh = document.documentElement.clientHeight || innerHeight;
+    const want = Math.round(Math.min(vh * 0.4, Math.max(0, vh - Math.max(0, bottomGap() - room) - (restTop + colEnd))));
+    if (want === (c.drop || 0)) return;
+    c.drop = want;
+    if (want) { c.frame.style.setProperty('--fr-drop', want + 'px'); c.frame.setAttribute('data-fr-drop', ''); }
+    else clearDrop(c.frame);
+    log('comment sheet: moved down', want, 'px (Instagram rests it at', Math.round(restTop) + ', its column ends', Math.round(colEnd), 'into it)');
+  }
+  function watchSheet(c) {
+    if (c.watching || !c.sheet) return;
+    c.watching = true;
+    if (sheetRest !== null) placeSheet(c, sheetRest); // at once: it slides in already in place
+    let last = null, still = 0, placed = null;
+    const step = () => {
+      try {
+        if (cbar !== c || !c.frame.isConnected) return; // let go: the loop ends
+        const top = c.frame.getBoundingClientRect().top - (c.drop || 0); // where Instagram has it
+        still = last !== null && Math.abs(top - last) < 0.5 ? still + 1 : 0;
+        last = top;
+        const vh = document.documentElement.clientHeight || innerHeight;
+        if (still >= SHEET_STILL_FRAMES && !fingers && top < vh / 2 &&
+          (!placed || Math.abs(top - placed.top) >= 1 || placed.kb !== kbUp || placed.gap !== bottomGap())) {
+          placed = { top, kb: kbUp, gap: bottomGap() };
+          if (!kbUp && top !== sheetRest) {
+            sheetRest = top;
+            try { localStorage.setItem(SHEET_REST_KEY, String(Math.round(top))); } catch (_) {}
+          }
+          placeSheet(c, top);
+        }
+      } catch (_) {}
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
   function fitBar() {
     const c = cbar;
     if (!c) return;
     const col = c.chain[0]; // the column holding the list and the bar
     let line, how;
     if (c.frame && getComputedStyle(c.frame).position !== 'fixed') {
-      // A sheet that slides in (the Reels comments sheet). Instagram lays it out for Safari's
-      // bottom toolbar: its column ends 96 px above the screen's bottom (report #18, 402x874: sheet
-      // at 95, column ends at 778), and the boxes around it that clip it end there too (report
-      // #13). Sizing it against the screen while it slid in made it open only part way (#17), so:
-      // only once the sheet has stopped moving and is open (top in the upper half), the column
-      // grows by the distance from its end to the bottom line (screen bottom less the bottom gap),
-      // never past the sheet's own bottom. That amount then stays fixed, so the bar moves with the
-      // sheet when it is dragged. If growing it moved the sheet up instead (a sheet sized to its
-      // contents), it is undone for this sheet. The clipping boxes end where the column ends.
+      // A sheet that slides in (the Reels comments sheet). Instagram's layout inside it is never
+      // sized against the screen: shrinking its column made it open only part way (#17), growing
+      // it snapped the sheet to full screen (#19, #20). Only the boxes that clip the column (they
+      // end 96 px short, #13) are made to end where it ends, measured inside the sheet, so it
+      // doesn't matter where the sheet is. Where the sheet sits: see placeSheet.
       clearPad(col);
       clearFit(col);
-      const nat = col.getBoundingClientRect(); // Instagram's own column
-      const fr = c.frame.getBoundingClientRect();
-      const vh = document.documentElement.clientHeight || innerHeight;
-      const still = c.frTop !== undefined && Math.abs(fr.top - c.frTop) < 1;
-      c.frTop = fr.top;
-      if (still && c.tried) {
-        if (c.tried.by > 10 && fr.top < c.tried.top - c.tried.by / 2) {
-          c.noGrow = true;
-          c.grow = 0;
-          log('comment sheet: growing its column moved the sheet up instead; left as Instagram made it');
-        }
-        c.tried = null;
-      } else if (still && !c.noGrow && fr.top < vh / 2) {
-        const room = Math.max(0, nat.bottom - c.bar.getBoundingClientRect().bottom); // the bar's own space below it
-        const target = vh - Math.max(0, bottomGap() - room);
-        const want = Math.round(Math.max(0, Math.min(target - nat.bottom, fr.bottom - nat.bottom)));
-        if (Math.abs(want - (c.grow || 0)) > 2) {
-          c.tried = { top: fr.top, by: want - (c.grow || 0) };
-          c.grow = want;
-          log('comment sheet: column', want ? 'grown ' + want + ' px, to ' + Math.round(target) : 'as Instagram made it');
-        }
-      }
-      if (c.grow) setFit(col, nat.height + c.grow);
-      line = nat.bottom + (c.grow || 0);
+      line = col.getBoundingClientRect().bottom;
       how = '(its column)';
+      watchSheet(c);
       for (const n of c.chain.slice(1)) {
         if (getComputedStyle(n).overflowY === 'visible') clearFit(n);
         else setFit(n, line - n.getBoundingClientRect().top);
@@ -1269,6 +1344,11 @@
   }
   addEventListener('load', () => sendScroll(true));
   syncSurfaceAttr();
+  // A hard load (app launch, reload) onto a DM thread: syncBounce (page lock, bottom gap) can only
+  // run once <body> exists; without this it waited for the 1 s tick (review 2026-12-14).
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { try { syncBounce(); } catch (_) {} });
+  // Back/forward cache: the app unlocks on every page commit, so the lock is sent again.
+  addEventListener('pageshow', (e) => { try { if (e.persisted) { pageLocked = false; syncPageLock(); } } catch (_) {} });
   // Some injectors run before <html> exists (document.documentElement === null), so the two
   // calls above did nothing. Redo them the moment <html> is inserted, before anything renders;
   // otherwise videos wouldn't be hidden until DOMContentLoaded / the first 1 s tick.
@@ -1392,10 +1472,12 @@
   }
   function track() {
     for (const el of overlays) {
-      if (!el.__frOverlay || !el.isConnected) { hideOverlay(el); continue; }
-      position(el);
+      try {
+        if (!el.__frOverlay || !el.isConnected) { hideOverlay(el); continue; }
+        position(el);
+      } catch (_) {}
     }
-    if (overlays.size) requestAnimationFrame(track);
+    if (overlays.size) requestAnimationFrame(track); // never skipped by a throw above (review 2026-12-14)
   }
   function hideOverlay(el) {
     try { if (el.__frOverlay) el.__frOverlay.remove(); } catch (_) {}

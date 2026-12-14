@@ -71,8 +71,10 @@ principle 4's "grows with time on the surface".
     above the tab bar, or on phones without a home indicator. It comes back the moment the text
     box lets go of focus, so closing the keyboard never shows the box on the edge.
   - *Reels comments sheet:* Instagram lays it out for Safari's bottom toolbar (its column ends 96 px
-    short). Once the sheet is open and still, its column grows down to the same line; if that
-    moved the sheet instead, it is undone.
+    short). Nothing inside it is resized (shrinking it opened it part way, #17; growing it snapped
+    it to full screen, #19/#20). The whole sheet is moved down instead, so its bar ends on the same
+    line, from its first frame (where Instagram rests the sheet is remembered). The page is locked
+    while the sheet is open.
   - *Keyboard:* a downward swipe anywhere (not on the text box itself) closes it, like Messages.
   - *Page lock:* a page that is one fixed screen (a DM thread, a post's comments page) never scrolls
     as a page; the app holds it at the top natively. Their lists scroll inside.
@@ -101,10 +103,13 @@ principle 4's "grows with time on the surface".
   to clear, blurring the video behind it, with white icons. The reel's caption and buttons sit
   above it. The tab bar's icons sit a little lower everywhere. This is styling, not friction: it
   applies on every day and intensity, and can be switched off in the tuning panel.
-- **Feed videos show Instagram's own play button.** Autoplay is refused the way a browser refuses
-  it, so one tap loads and plays.
+- **Videos start with sound** (owner 2026-12-14), on the feed and Reels, in the app only: through
+  Instagram's own sound toggle, so its icon agrees. A mute the user picks is kept until the app is
+  reopened. Not friction; can be switched off ("UI: … start with sound").
 - **Reels taps work like the app** (decided 2026-12-02, revised 2026-12-09). Taps on a reel's video
   are the engine's, not Instagram's (Instagram muted on touch, so a double tap also toggled sound).
+    Instagram gets nothing for a tap's end, not even a cancel: it took a cancel as a tap and
+    flashed its mute icon.
   - One tap pauses: a play symbol in the middle, and a see-through sound button above it that
     toggles sound through Instagram's own mute (so it carries to the next reels). Tap again to play.
   - A double tap pops a heart and presses the reel's own Like: never unlike, never a comment's like.
