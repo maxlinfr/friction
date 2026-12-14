@@ -23,7 +23,7 @@ function addBar(col) {
   t.style.cssText = 'width:300px;height:18px';
 }
 
-test('Reels sheet (reports #13, #15): the bar ends at the screen bottom once the sheet stops, and moves with it', async ({ ig, page }) => {
+test('Reels sheet (reports #13, #15, #17): the bar shows at the bottom wherever the sheet was when found; moves with it', async ({ ig, page }) => {
   await ig.open('/reels/', { webkit: true });
   await page.evaluate((addBar) => {
     const vh = innerHeight;
@@ -31,7 +31,8 @@ test('Reels sheet (reports #13, #15): the bar ends at the screen bottom once the
     dim.style.cssText = 'position:fixed;inset:0;z-index:100;overflow:hidden;background:rgba(0,0,0,.65)';
     const sheet = dim.appendChild(document.createElement('div'));
     sheet.id = 'sheet';
-    sheet.style.cssText = 'height:' + vh + 'px;overflow:hidden;background:#fff;transform:translateY(' + Math.round(vh * 0.22) + 'px)';
+    // Found while still sliding in (report #17): mostly below the screen.
+    sheet.style.cssText = 'height:' + vh + 'px;overflow:hidden;background:#fff;transform:translateY(' + Math.round(vh * 0.9) + 'px)';
     const wrap = sheet.appendChild(document.createElement('div'));
     wrap.style.cssText = 'position:relative;display:flex;flex-direction:column;height:' + (Math.round(vh * 0.78) - 96) + 'px';
     wrap.appendChild(document.createElement('div')).style.cssText = 'height:43px;flex:none';
@@ -43,15 +44,18 @@ test('Reels sheet (reports #13, #15): the bar ends at the screen bottom once the
     col.appendChild(document.createElement('div')).style.cssText = 'flex:1;overflow:auto;background:#eee';
     new Function('return ' + addBar)()(col);
   }, addBar.toString());
-  expect(await onTop(page)).toBe('sheet'); // precondition: cut off below the scroll area
   await ig.runFor(1100);
   const vh = await page.evaluate(() => innerHeight);
+  const colH = Math.round(vh * 0.78) - 43; // as built: Instagram's own column height
+  await page.evaluate((vh) => { document.getElementById('sheet').style.transform = 'translateY(' + Math.round(vh * 0.22) + 'px)'; }, vh);
+  await ig.runFor(300);
+  expect(await page.evaluate(() => document.getElementById('col').getBoundingClientRect().height)).toBe(colH); // Instagram's column untouched
   expect(await onTop(page)).toBe('cbox');
   expect(await rect(page, 'cbar')).toEqual({ top: vh - 17 - 50, bottom: vh - 17 }); // its own 17 px margin below
   expect(await page.evaluate(() => getComputedStyle(document.getElementById('cbar')).position)).toBe('static'); // not pinned (#15)
   const log = (await page.evaluate(() => window.__friction.logs())).join('\n');
   expect(log).toMatch(/comment bar found: section .* in div/);
-  expect(log).toMatch(/comment bar placed: .*\(screen bottom\)/);
+  expect(log).toMatch(/comment bar placed: .*\(its column\)/);
   // Dragging the sheet down 100 px takes the bar along (it belongs to the sheet).
   await page.evaluate((vh) => { document.getElementById('sheet').style.transform = 'translateY(' + (Math.round(vh * 0.22) + 100) + 'px)'; }, vh);
   await ig.runFor(300);

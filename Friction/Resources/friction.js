@@ -849,11 +849,11 @@
   // height that makes it end at that bottom line: the bar lands on the line, the list fills the
   // rest. Not pinned with position:fixed: inside Instagram's scrolling sheet a fixed bar was
   // hit-tested but not painted on the phone (report #15: blank, yet tapping opened the keyboard).
-  // Only styled, never moved in the DOM. Inside the Reels sheet (it slides in with a transform) the
-  // sizes are set once the sheet has stopped moving, then it moves with the sheet when dragged.
+  // Only styled, never moved in the DOM. Inside the Reels sheet only the clipping boxes grow to the
+  // end of Instagram's own column (see fitBar), so the bar moves with the sheet when dragged.
   const COMMENT_BOX = /comment/i;
   const BAR_MAX_H = 200;
-  let cbar = null; // { bar, box, chain, frame, inFrame, lastTop, placed, raf }
+  let cbar = null; // { bar, box, chain, frame, placed, ok }
   const isFrame = (cs) => cs.position === 'fixed' || cs.transform !== 'none' || cs.filter !== 'none' ||
     cs.perspective !== 'none' || /transform|filter|perspective/.test(cs.willChange || '') || /paint|layout|strict|content/.test(cs.contain || '');
   function findCommentBar() {
@@ -878,8 +878,7 @@
     const c = cbar;
     cbar = null;
     if (!c) return;
-    cancelAnimationFrame(c.raf);
-    for (const n of c.chain) { n.removeAttribute('data-fr-fit'); n.style.removeProperty('--fr-fit'); }
+    for (const n of c.chain) clearFit(n);
     log('comment bar let go (' + why + ')');
   }
   function syncCommentBar() {
@@ -890,7 +889,7 @@
       if (!cbar) {
         const f = findCommentBar();
         if (!f) return;
-        cbar = Object.assign(f, { lastTop: undefined, placed: false, raf: 0 });
+        cbar = Object.assign(f, { placed: false });
         log('comment bar found:', describeShort(f.bar), JSON.stringify(rectOf(f.bar)), 'in', f.frame ? describeShort(f.frame) : 'the page',
           '; sized:', f.chain.map(describeShort).join(' < '));
       }
@@ -906,36 +905,47 @@
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(20, r.height / 2));
     return !!hit && tabBar.contains(hit);
   }
+  const setFit = (n, h) => {
+    h = Math.max(0, Math.round(h)) + 'px';
+    if (n.style.getPropertyValue('--fr-fit') !== h) n.style.setProperty('--fr-fit', h);
+    if (!n.hasAttribute('data-fr-fit')) n.setAttribute('data-fr-fit', '');
+  };
+  const clearFit = (n) => { if (n.hasAttribute('data-fr-fit')) { n.removeAttribute('data-fr-fit'); n.style.removeProperty('--fr-fit'); } };
   function fitBar() {
     const c = cbar;
     if (!c) return;
-    const fr = c.frame && getComputedStyle(c.frame).position !== 'fixed' ? c.frame : null; // a transformed sheet
-    if (fr) { // wait for it to stop sliding: same position two frames running
-      const top = fr.getBoundingClientRect().top;
-      const moved = c.lastTop === undefined || Math.abs(top - c.lastTop) > 0.5;
-      c.lastTop = top;
-      if (moved) {
-        cancelAnimationFrame(c.raf);
-        c.raf = requestAnimationFrame(() => { try { fitBar(); } catch (_) {} });
-        return; // sized already: it keeps its sizes (moves with the sheet); not yet: Instagram's layout for now
+    const col = c.chain[0]; // the column holding the list and the bar
+    let line, how;
+    if (c.frame && getComputedStyle(c.frame).position !== 'fixed') {
+      // A sheet that slides in (the Reels comments sheet). Instagram sizes the sheet to its
+      // contents, so nothing here is measured against the screen: sizing it while it slid in made
+      // it open only part way (report #17). Instagram's own column is right; only the boxes around
+      // it that clip it (they end 96 px short, report #13) are made to end where it ends. Measured
+      // inside the sheet, so it doesn't matter where the sheet is.
+      clearFit(col);
+      line = col.getBoundingClientRect().bottom;
+      how = '(its column)';
+      for (const n of c.chain.slice(1)) {
+        if (getComputedStyle(n).overflowY === 'visible') clearFit(n);
+        else setFit(n, line - n.getBoundingClientRect().top);
       }
-    }
-    // The bottom line, in the layout viewport (the app resizes it above the keyboard).
-    const line = tabBarShows() ? tabBar.getBoundingClientRect().top : (document.documentElement.clientHeight || innerHeight);
-    // In the page (no frame) boxes scroll with it: measure from the page's top, not the screen's.
-    const scroll = c.frame ? 0 : (scrollY || 0);
-    for (const n of c.chain) {
-      const h = Math.max(0, Math.round(line - (n.getBoundingClientRect().top + scroll)));
-      if (n.style.getPropertyValue('--fr-fit') !== h + 'px') n.style.setProperty('--fr-fit', h + 'px');
-      if (!n.hasAttribute('data-fr-fit')) n.setAttribute('data-fr-fit', '');
+    } else {
+      // A page (a post's comments page): the bottom line is the tab bar's top, or the bottom of the
+      // layout viewport (the app resizes it above the keyboard). Boxes scroll with the page, so
+      // they're measured from the page's top.
+      const bar = tabBarShows();
+      line = bar ? tabBar.getBoundingClientRect().top : (document.documentElement.clientHeight || innerHeight);
+      how = bar ? '(tab bar)' : kbUp ? '(keyboard)' : '(screen bottom)';
+      const scroll = scrollY || 0;
+      for (const n of c.chain) setFit(n, line - (n.getBoundingClientRect().top + scroll));
+      line -= scroll;
     }
     const b = c.bar.getBoundingClientRect();
-    const ok = b.bottom <= line + 1 - scroll && b.bottom >= line - 60 - scroll;
+    const ok = b.bottom <= line + 1 && b.bottom >= line - 60;
     if (!c.placed || ok !== c.ok) {
       c.placed = true;
       c.ok = ok;
-      log('comment bar', ok ? 'placed:' : 'NOT on the line:', JSON.stringify(rectOf(c.bar)), 'line', Math.round(line),
-        tabBarShows() ? '(tab bar)' : kbUp ? '(keyboard)' : '(screen bottom)');
+      log('comment bar', ok ? 'placed:' : 'NOT on the line:', JSON.stringify(rectOf(c.bar)), 'line', Math.round(line), how);
     }
   }
   try { addEventListener('resize', () => { try { syncCommentBar(); } catch (_) {} }); } catch (_) {}
