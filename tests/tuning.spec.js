@@ -428,6 +428,23 @@ test.describe('UI size', () => {
     expect((await tuneStore(page)).uiScale).toBe(105);
   });
 
+  // Device review 2026-12-14: the app's top inset is in screen points; at a UI scale one CSS px is
+  // scale/100 points, so the gap is inset / scale in CSS px (at 104 % it was 2.5 pt too tall).
+  test('the app\'s top inset is converted at the UI scale, and follows a scale change', async ({ ig, page }) => {
+    await ig.open('/', { config: TUNING, tune: { uiScale: 104 } });
+    await page.evaluate(() => window.__friction.setSafeTop(62));
+    await ig.runFor(1100);
+    const strip = () => page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('[data-fr-strip]')).height));
+    expect(await strip()).toBeCloseTo(62 / 1.04, 1);
+    await openPanel(ig, page);
+    await page.fill(field('uiScale'), '130');
+    await page.click('[data-fr-tune="save"]');
+    expect(await strip()).toBeCloseTo(62 / 1.3, 1);
+    await page.fill(field('uiScale'), '100');
+    await page.click('[data-fr-tune="save"]');
+    expect(await strip()).toBeCloseTo(62, 1);
+  });
+
   test('Instagram rewriting its meta gets the scale put back', async ({ ig, page }) => {
     await ig.open('/', { config: TUNING, tune: { uiScale: 110 } });
     await ig.runFor(1000);

@@ -99,6 +99,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   const UI_SCALE = { min: 80, max: 130 };
   const uiScale = () => (finite(tune.uiScale) ? Math.min(UI_SCALE.max, Math.max(UI_SCALE.min, tune.uiScale)) : 100);
   let vpMeta = null, vpWait = null, vpObs = null;
+  let satMine = ''; // the --fr-sat value the engine wrote from the app's inset (applyNativeSat)
   function applyScale() {
     try {
       const m = document.querySelector('meta[name="viewport"]');
@@ -129,6 +130,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         m.setAttribute('content', want);
         log('ui size', pct + '%', want);
       }
+      // The app's inset is in screen points: at a new scale it is a different number of CSS px.
+      if (satMine) { try { applyNativeSat(); syncGap(); syncReelsPanel(); } catch (_) {} }
       // Instagram could rewrite its meta later: put ours back (only while a scale is set).
       if (!vpObs && pct !== 100 && typeof MutationObserver === 'function') {
         vpObs = new MutationObserver(() => { try { if (uiScale() !== 100) applyScale(); } catch (_) {} });
@@ -817,7 +820,25 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // The app also tells us the inset natively (__friction.setSafeTop / CFG.safeTop), used only if
   // env(safe-area-inset-top) doesn't reach CSS. Never overrides an inline --fr-sat (tests).
   let nativeTop = finite(Number(CFG.safeTop)) ? Number(CFG.safeTop) : 0;
-  window.__friction.setSafeTop = (px) => { try { if (finite(Number(px)) && px >= 0) { nativeTop = Number(px); syncGap(); } } catch (_) {} };
+  window.__friction.setSafeTop = (px) => {
+    try { if (finite(Number(px)) && px >= 0) { nativeTop = Number(px); if (satMine) applyNativeSat(); syncGap(); syncReelsPanel(); } } catch (_) {}
+  };
+  // env() didn't reach CSS: --fr-sat is the app's inset, which is in screen points, converted to
+  // CSS px at the UI scale (1 CSS px is scale/100 points; device review 2026-12-14: at 104 % the
+  // gap was 2.5 pt too tall, at 130 % 18 pt). Re-applied when the scale or the inset changes.
+  // Never touches a --fr-sat someone else set inline (tests). Returns whether it is in charge.
+  function applyNativeSat() {
+    const root = document.documentElement;
+    const cur = root.style.getPropertyValue('--fr-sat');
+    if ((cur && cur !== satMine) || !(nativeTop > 0)) return false;
+    const v = Math.round(nativeTop / (uiScale() / 100) * 100) / 100 + 'px';
+    if (cur !== v) {
+      root.style.setProperty('--fr-sat', v);
+      log('gap: env(safe-area-inset-top) is 0, using the app\'s inset', nativeTop, 'pt =', v, 'at', uiScale() + '%');
+    }
+    satMine = v;
+    return true;
+  }
   // A tag goes when its element stops being fixed (React re-used it for something else).
   function pruneGap() {
     for (const e of gapTagged) {
@@ -863,11 +884,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         document.body.appendChild(gapStrip);
       }
       gapPx = parseFloat(getComputedStyle(gapStrip).height) || 0;
-      if (gapPx <= 0 && nativeTop > 0 && !root.style.getPropertyValue('--fr-sat')) {
-        root.style.setProperty('--fr-sat', nativeTop + 'px'); // env() didn't reach CSS: use the app's value
-        log('gap: env(safe-area-inset-top) is 0, using the app\'s inset', nativeTop);
-        gapPx = parseFloat(getComputedStyle(gapStrip).height) || 0;
-      }
+      if ((gapPx <= 0 || satMine) && applyNativeSat()) gapPx = parseFloat(getComputedStyle(gapStrip).height) || 0;
       if (gapPx <= 0) { setGap(false); return; } // no top inset: nothing to do
       watchDock(); // the shared observer: schedules scanTop() when a new page renders
       setGap(true);
@@ -892,11 +909,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       document.body.appendChild(gapStrip);
     }
     let px = parseFloat(getComputedStyle(gapStrip).height) || 0;
-    if (px <= 0 && nativeTop > 0 && !root.style.getPropertyValue('--fr-sat')) {
-      root.style.setProperty('--fr-sat', nativeTop + 'px');
-      log('gap: env(safe-area-inset-top) is 0, using the app\'s inset', nativeTop);
-      px = parseFloat(getComputedStyle(gapStrip).height) || 0;
-    }
+    if ((px <= 0 || satMine) && applyNativeSat()) px = parseFloat(getComputedStyle(gapStrip).height) || 0;
     return px;
   }
   const opaqueBg = (c) => !clearBg(c) && !/^rgba\(.*,\s*0?\.\d+\)$/.test(c || '');
@@ -1176,8 +1189,15 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   // the keyboard (before the page lock, iOS scrolled the whole page for that; owner 2026-12-14).
   // Moves ease (0.25 s), Instagram's own slide and drag are unaffected.
   const SHEET_REST_KEY = '__fr_sheetrest', SHEET_STILL_FRAMES = 3;
-  let sheetRest = null, fingers = 0;
-  try { const v = parseFloat(localStorage.getItem(SHEET_REST_KEY)); if (v >= 0) sheetRest = v; } catch (_) {}
+  // Stored with the scale and screen it was measured at ("top@scale|height"): CSS px change with
+  // the UI scale, so a rest from another scale is not used (device review 2026-12-14).
+  const restFor = () => uiScale() + '|' + (screen.height || 0);
+  let sheetRest = null, sheetRestFor = '', fingers = 0;
+  try {
+    const [t, f] = String(localStorage.getItem(SHEET_REST_KEY) || '').split('@');
+    const v = parseFloat(t);
+    if (v >= 0 && f) { sheetRest = v; sheetRestFor = f; }
+  } catch (_) {}
   addEventListener('touchstart', (e) => { try { fingers = e.touches ? e.touches.length : 1; } catch (_) {} }, { capture: true, passive: true });
   for (const t of ['touchend', 'touchcancel']) {
     addEventListener(t, (e) => { try { fingers = e.touches ? e.touches.length : 0; if (!fingers) kickSheet(); } catch (_) {} }, { capture: true, passive: true });
@@ -1203,7 +1223,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     if (!c || !c.sheet) return;
     if (!c.watching) {
       c.watching = true;
-      if (sheetRest !== null) placeSheet(c, sheetRest); // at once: it slides in already in place
+      if (sheetRest !== null && sheetRestFor === restFor()) placeSheet(c, sheetRest); // at once: it slides in already in place
     }
     c.calm = 0;
     if (c.loop) return;
@@ -1220,9 +1240,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         const p = c.placedAt;
         if (settled && top < vh / 2 && (!p || Math.abs(top - p.top) >= 1 || p.kb !== kbUp || p.gap !== bottomGap())) {
           c.placedAt = { top, kb: kbUp, gap: bottomGap() };
-          if (!kbUp && top !== sheetRest) {
+          if (!kbUp && (top !== sheetRest || sheetRestFor !== restFor())) {
             sheetRest = top;
-            try { localStorage.setItem(SHEET_REST_KEY, String(Math.round(top))); } catch (_) {}
+            sheetRestFor = restFor();
+            try { localStorage.setItem(SHEET_REST_KEY, Math.round(top) + '@' + sheetRestFor); } catch (_) {}
           }
           placeSheet(c, top);
         }

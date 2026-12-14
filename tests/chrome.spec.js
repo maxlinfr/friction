@@ -214,6 +214,17 @@ test('the next comments sheet is in place from its first frame (where Instagram 
   expect((await rect(page, 'cbar')).bottom).toBe(vh - 23 + 600 - 95); // already moved down: lands in place
 });
 
+// Device review 2026-12-14: the remembered place is in CSS px, which change with the UI scale, so
+// it is stored with the scale and screen height it was measured at, and only used with those.
+test('the remembered sheet place is stored with the UI scale and screen height it was measured at', async ({ ig, page }) => {
+  await ig.open('/reels/', { webkit: true });
+  await sheet18(page);
+  await ig.runFor(1300);
+  const stored = await page.evaluate(() => localStorage.getItem('__fr_sheetrest'));
+  const h = await page.evaluate(() => screen.height);
+  expect(stored).toMatch(new RegExp('^\\d+@100\\|' + h + '$'));
+});
+
 test('outside the app (no message handler) the comment bar is left alone', async ({ ig, page }) => {
   await ig.open('/p/Abc123/comments/');
   await page.evaluate((addBar) => {
