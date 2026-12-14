@@ -114,22 +114,29 @@ struct BrowserView: UIViewRepresentable {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(keyboardWillHide(_:)),
                 name: UIResponder.keyboardWillHideNotification, object: nil)
-            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
-                self?.applyKeyboardInset(duration: 0.25, options: [.curveEaseInOut])
+            // Page lock: runs synchronously inside the scroll view's contentOffset setter (KVO "did change"),
+            // i.e. in the same run-loop turn, before Core Animation commits the frame.
+            offsetObservation = webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                self?.enforcePageLock()
             }
         }
 
-        // MARK: DM keyboard: resize the web view (like Capacitor's "native" keyboard resize mode)
-        // In /direct/ only: iOS would otherwise pan the page and the chat header dips. Shrinking the
-        // web view so its bottom meets the keyboard's top keeps the composer visible, so no pan.
-        // Other pages (Reels comments, Explore search) keep the full-bleed behaviour.
-
-        private var urlObservation: NSKeyValueObservation?
-
-        private var inDirect: Bool { webView?.url?.path.hasPrefix("/direct/") ?? false }
+        // MARK: Keyboard: resize the web view (like Capacitor's "native" keyboard resize mode)
+        // On every page: iOS would otherwise pan the page for the keyboard (drifting caret, sliding header).
+        // Shrinking the web view so its bottom meets the keyboard's top keeps the field visible, so no pan.
 
         private func logKeyboard(_ msg: String) {
             if FrictionSettings.debug { print("[friction] keyboard:", msg) }
+        }
+
+        private var lastReportedKeyboard: (up: Bool, height: Double)?
+
+        /// Tells the engine the keyboard state, only when it changed.
+        private func pushKeyboard(up: Bool, height: Double) {
+            let h = up ? max(0, height) : 0
+            if let last = lastReportedKeyboard, last.up == up, last.height == h { return }
+            lastReportedKeyboard = (up, h)
+            webView?.evaluateJavaScript("window.__friction && window.__friction.setKeyboard && window.__friction.setKeyboard(\(up ? "true" : "false"), \(h))") { _, _ in }
         }
 
         @objc private func keyboardWillChangeFrame(_ note: Notification) {
@@ -139,6 +146,8 @@ struct BrowserView: UIViewRepresentable {
             lastKeyboardFrame = keyboardUp ? end : nil
             let (d, o) = animationParams(note)
             applyKeyboardInset(duration: d, options: o)
+            pushKeyboard(up: keyboardUp, height: Double(end.height))
+            if !keyboardUp { zeroOffsetIfLocked() }
         }
 
         @objc private func keyboardWillHide(_ note: Notification) {
@@ -146,7 +155,34 @@ struct BrowserView: UIViewRepresentable {
             lastKeyboardFrame = nil
             let (d, o) = animationParams(note)
             applyKeyboardInset(duration: d, options: o)
+            pushKeyboard(up: false, height: 0)
+            zeroOffsetIfLocked()
         }
+
+        // MARK: Page lock (engine message {type:'page', lock:Bool})
+        // While locked the page-level scroll view never moves and never bounces, so iOS's own scroll on
+        // keyboard close can't show. Instagram scrolls inside its own lists, not this scroll view.
+
+        private var pageLocked = false
+        private var enforcingLock = false
+        private var offsetObservation: NSKeyValueObservation?
+
+        private func setPageLock(_ lock: Bool) {
+            pageLocked = lock
+            guard let scrollView = webView?.scrollView else { return }
+            scrollView.bounces = !lock
+            if lock { zeroOffsetIfLocked() }
+        }
+
+        private func enforcePageLock() {
+            guard pageLocked, !enforcingLock, let scrollView = webView?.scrollView,
+                  scrollView.contentOffset != .zero else { return }
+            enforcingLock = true
+            scrollView.setContentOffset(.zero, animated: false)
+            enforcingLock = false
+        }
+
+        private func zeroOffsetIfLocked() { enforcePageLock() }
 
         private func animationParams(_ note: Notification) -> (Double, UIView.AnimationOptions) {
             let d = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
@@ -154,11 +190,11 @@ struct BrowserView: UIViewRepresentable {
             return (d, UIView.AnimationOptions(rawValue: curve << 16))
         }
 
-        /// Sets the web view's bottom inset: keyboard height inside /direct/, else 0 (full-bleed).
+        /// Sets the web view's bottom inset: the keyboard's height while it is up, else 0 (full-bleed).
         private func applyKeyboardInset(duration: Double, options: UIView.AnimationOptions) {
             guard let container = container, let constraint = bottomConstraint else { return }
             var inset: CGFloat = 0
-            if keyboardUp, inDirect, let kb = lastKeyboardFrame {
+            if keyboardUp, let kb = lastKeyboardFrame {
                 let local = container.convert(kb, from: container.window?.screen.coordinateSpace ?? UIScreen.main.coordinateSpace)
                 inset = max(0, container.bounds.height - local.minY)
             }
@@ -271,6 +307,10 @@ struct BrowserView: UIViewRepresentable {
                 guard let decel = (dict["decel"] as? NSNumber)?.doubleValue, decel.isFinite else { return }
                 let clamped = min(max(decel, 0.95), 0.998)
                 webView?.scrollView.decelerationRate = UIScrollView.DecelerationRate(rawValue: CGFloat(clamped))
+            case "page":
+                // Page lock (see above); main frame only, like the other page-level messages.
+                guard message.frameInfo.isMainFrame, let lock = dict["lock"] as? Bool else { return }
+                setPageLock(lock)
             case "report":
                 // Only the Instagram main frame may open the report sheet.
                 let host = message.frameInfo.request.url?.host?.lowercased() ?? ""
@@ -299,7 +339,7 @@ struct BrowserView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { resetScroll() }
-        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { resetScroll(); KeyboardAccessory.hide(in: webView) }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { resetScroll(); setPageLock(false);KeyboardAccessory.hide(in: webView) }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { pushSafeTop(force: true); KeyboardAccessory.hide(in: webView) }
     }
 }
