@@ -88,7 +88,8 @@ principle 4's "grows with time on the surface".
   tunes it.
 - **Full screen on Reels and stories only.** There, the content runs under the Dynamic Island,
   top to bottom. Every other page starts below the status bar, so Instagram's header never covers
-  the clock.
+  the clock. A full-screen popup opened over a reel (Share) also starts below it (#24), so its
+  close button is never under the Dynamic Island.
   - *How:* the web view is full screen. When the keyboard is up, on every page, it shrinks to sit
     above the keyboard, animated with the keyboard's own curve, so iOS never pans the page (the pan
     misplaced the caret and carried headers along; DMs since round 2, every page since 2026-12-14).

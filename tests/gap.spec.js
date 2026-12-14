@@ -455,3 +455,37 @@ test('a small control Instagram placed inside the inset (a close button) moves b
   expect(await page.evaluate(() => document.elementFromPoint(28, 33 + 62 + 12).id)).toBe('closex');
 });
 
+// Issue #24 (2026-12-14): on Reels (no gap) the Share panel, a white fixed layer over the whole
+// screen holding a dialog, had its close X under the Dynamic Island. It gets the inset inside its
+// own box; the reel and the see-through dimming behind it are left alone.
+test('Reels: a full-screen popup (Share) starts below the status bar; the reel and the dimming do not move', async ({ ig, page }) => {
+  await ig.open('/reels/');
+  await build(page, 'reels');
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  await page.evaluate(() => {
+    document.body.appendChild(fixedDiv('dim', 'bottom:0;z-index:12;background:rgba(12,16,20,0.7)'));
+    const p = document.body.appendChild(fixedDiv('share', 'bottom:0;z-index:12;background:rgb(255,255,255)'));
+    const head = p.appendChild(document.createElement('div'));
+    head.style.cssText = 'height:56px;padding:7px 16px;box-sizing:border-box';
+    const x = head.appendChild(document.createElement('div'));
+    x.id = 'sharex';
+    x.setAttribute('role', 'button');
+    x.setAttribute('aria-label', 'Close');
+    x.style.cssText = 'width:24px;height:24px';
+    const d = p.appendChild(document.createElement('div'));
+    d.setAttribute('role', 'dialog');
+    d.textContent = 'Share';
+  });
+  await ig.runFor(1100);
+  expect((await rect(page, 'sharex')).top).toBe(7 + SAT);
+  expect(await rect(page, 'share')).toEqual({ top: 0, bottom: 812, height: 812 }); // its white still fills the status bar
+  expect(await gapAttr(page)).toBe(false);
+  const tagged = await page.evaluate(() => [...document.querySelectorAll('[data-fr-modaltop]')].map((e) => e.id));
+  expect(tagged).toEqual(['share']);
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('reelbox')).borderTopWidth)).toBe('0px');
+  // Closed: nothing left behind; opened again: placed again.
+  await page.evaluate(() => document.getElementById('share').remove());
+  await ig.runFor(1100);
+  expect(await page.evaluate(() => document.querySelectorAll('[data-fr-modaltop]').length)).toBe(0);
+});

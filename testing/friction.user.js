@@ -244,6 +244,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       try { checkSheet(); } catch (_) {}
       syncBottomGap();
       syncCommentBar();
+      syncReelsPanel();
       syncBounce();
       if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
       ensureTuneButton();
@@ -629,6 +630,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     dismissAppNag();
     syncBottomGap();
     syncCommentBar();
+    syncReelsPanel();
   }
   function watchDock() {
     if (dockObs || !document.body || typeof MutationObserver !== 'function') return;
@@ -689,6 +691,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // the keyboard). Its content starts below the inset via a transparent top border inside its
       // own box (border-box), which also keeps Instagram's padding and its background under it.
       G + '[data-fr-top="full"]{box-sizing:border-box !important;border-top:var(--fr-sat) solid transparent !important}' +
+      // A full-screen panel over Reels (no gap there): the same inset (syncReelsPanel, #24).
+      '[data-fr-modaltop]{box-sizing:border-box !important;border-top:var(--fr-sat) solid transparent !important}' +
       // A DM thread's composer stays off the screen's bottom edge (syncBottomGap): the same kind of
       // border at the bottom, so the chat above it shrinks instead of being covered.
       'html[data-fr-gap][data-fr-dmgap] [data-fr-top="full"]{border-bottom:var(--fr-botgap,0px) solid transparent !important}' +
@@ -865,6 +869,65 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       pruneGap();
       scanTop(); // also right away on a page change (pushState / popstate call this)
       syncTopBg();
+    } catch (_) {}
+  }
+  // On Reels (no gap: the video runs full screen) a full-screen panel opened over the reel (Share,
+  // issue #24: white, fixed 0,0 to the bottom) put its close X under the Dynamic Island. Such a
+  // panel gets the inset as a transparent top border inside its own box, like a DM thread: its
+  // background still fills the status bar, its content starts below it. Only opaque, tall, fixed
+  // layers at the top edge that hold a dialog and no video (not the reel, not the see-through dimming).
+  const modalTagged = new Set();
+  function topInset() {
+    ensureGapCss();
+    const root = document.documentElement;
+    if (!gapStrip || !gapStrip.isConnected) {
+      gapStrip = gapStrip || document.createElement('div');
+      gapStrip.setAttribute('data-fr-strip', '');
+      gapStrip.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(gapStrip);
+    }
+    let px = parseFloat(getComputedStyle(gapStrip).height) || 0;
+    if (px <= 0 && nativeTop > 0 && !root.style.getPropertyValue('--fr-sat')) {
+      root.style.setProperty('--fr-sat', nativeTop + 'px');
+      log('gap: env(safe-area-inset-top) is 0, using the app\'s inset', nativeTop);
+      px = parseFloat(getComputedStyle(gapStrip).height) || 0;
+    }
+    return px;
+  }
+  const opaqueBg = (c) => !clearBg(c) && !/^rgba\(.*,\s*0?\.\d+\)$/.test(c || '');
+  function isTopPanel(n) {
+    if (!n.isConnected || n.closest('[data-fr-tune],[data-fr-tapui]') || n.hasAttribute('data-fr-reelbox') || n.hasAttribute('data-fr-strip')) return false;
+    const cs = getComputedStyle(n);
+    if (cs.position !== 'fixed' || !opaqueBg(cs.backgroundColor)) return false;
+    const r = n.getBoundingClientRect();
+    if (r.top > 1 || r.bottom <= 1 || r.width < innerWidth * 0.9 || r.height < innerHeight * 0.5) return false;
+    // A popup (it holds a dialog: report #24's Share), never the reel's own layers.
+    return (n.getAttribute('role') === 'dialog' || !!n.querySelector('[role="dialog"]')) &&
+      !n.querySelector('video,[id^="clipsoverlay"],[data-fr-reelbox]');
+  }
+  function syncReelsPanel() {
+    try {
+      const on = EFFECTS.gap && FULL_SCREEN() && !!document.body && typeof document.elementsFromPoint === 'function';
+      for (const e of modalTagged) {
+        if (on && isTopPanel(e)) continue;
+        e.removeAttribute('data-fr-modaltop');
+        modalTagged.delete(e);
+      }
+      if (!on || topInset() <= 0) return;
+      const seen = new Set();
+      for (const fx of [0.1, 0.5, 0.9]) {
+        for (const hit of document.elementsFromPoint(innerWidth * fx, 1)) {
+          for (let n = hit; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+            if (seen.has(n)) break;
+            seen.add(n);
+            if (n.hasAttribute('data-fr-modaltop') || !isTopPanel(n)) continue;
+            n.setAttribute('data-fr-modaltop', '');
+            modalTagged.add(n);
+            log('gap: full-screen panel over Reels moved below the status bar', n.tagName.toLowerCase(), JSON.stringify(rectOf(n)));
+            break; // its own children are inside the border already
+          }
+        }
+      }
     } catch (_) {}
   }
 
