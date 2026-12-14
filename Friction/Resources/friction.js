@@ -106,6 +106,9 @@
         for (const p of orig.split(',')) { const [a, b] = p.split('='); if (a && a.trim()) parts.set(a.trim(), (b || '').trim()); }
         parts.set('width', String(Math.round((screen.width || innerWidth) / k)));
         for (const key of ['initial-scale', 'minimum-scale', 'maximum-scale']) parts.set(key, String(Math.round(k * 10000) / 10000));
+        // A page a few px wider than its layout width made iOS zoom out to fit it (1.03 instead of
+        // 1.04), leaving a white strip down the right edge (reports #21, #22).
+        parts.set('shrink-to-fit', 'no');
         want = [...parts].map(([a, b]) => (b ? a + '=' + b : a)).join(', ');
       }
       if (m.getAttribute('content') !== want) {
@@ -223,6 +226,8 @@
       applyVisuals();
       syncSurfaceAttr();
       dismissAppNag();
+      checkOverflow();
+      try { checkSheet(); } catch (_) {}
       syncBottomGap();
       syncCommentBar();
       syncBounce();
@@ -373,12 +378,34 @@
       // The comment bar's column keeps room under the bar for the bottom gap (see fitBar).
       '[data-fr-cpad]{padding-bottom:calc(var(--fr-pb0,0px) + var(--fr-cpad,0px)) !important}' +
       // The Reels comments sheet, moved down onto the bottom line (see placeSheet).
-      '[data-fr-drop]{translate:0 var(--fr-drop,0px) !important}';
+      '[data-fr-drop]{translate:0 var(--fr-drop,0px) !important}' +
+      '[data-fr-sheet]{transition:translate .25s ease}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
   try { ensureCss(); } catch (_) { document.addEventListener('DOMContentLoaded', () => { try { ensureCss(); } catch (_) {} }); }
 
+  // For the Log, once per session: the page is wider than the screen (the cause of a strip down
+  // the right edge, reports #21, #22), and the first elements sticking out.
+  let overflowLogged = false;
+  function checkOverflow() {
+    try {
+      const root = document.documentElement;
+      if (overflowLogged || !document.body || !root) return;
+      const w = root.clientWidth;
+      if (root.scrollWidth <= w + 1) return;
+      overflowLogged = true;
+      const wide = [];
+      for (const e of document.body.querySelectorAll('*')) {
+        const r = e.getBoundingClientRect();
+        if (r.right > w + 1 && r.width > 0 && r.height > 0) {
+          wide.push(describeShort(e) + ' ' + JSON.stringify(rectOf(e)));
+          if (wide.length >= 4) break;
+        }
+      }
+      log('page wider than the screen:', root.scrollWidth, '>', w, wide.join(' | ') || '(no element found)');
+    } catch (_) {}
+  }
   // Surface-dependent UI, re-synced on every page change.
   function syncSurfaceAttr() {
     syncDock();
@@ -842,6 +869,7 @@
       clearTimeout(kbComingTimer);
       if (up === kbUp) { if (early) { syncBottomGap(); syncCommentBar(); } return; }
       kbUp = up;
+      kickSheet();
       log('keyboard (from the app):', up ? 'up, ' + Math.round(Number(height) || 0) + ' pt' : 'down');
       document.documentElement.toggleAttribute('data-fr-kbup', up);
       syncBottomGap();
@@ -860,7 +888,7 @@
   // confirms it (no keyboard after all, or outside the app).
   const KB_LEAVE = 1000;
   let kbLeaving = false, kbLeaveTimer = 0, kbComing = false, kbComingTimer = 0;
-  const kbResync = () => { try { syncBottomGap(); syncCommentBar(); } catch (_) {} };
+  const kbResync = () => { try { syncBottomGap(); syncCommentBar(); kickSheet(); } catch (_) {} };
   document.addEventListener('focusin', (e) => {
     try {
       if (!isTextBox(e.target)) return;
@@ -986,7 +1014,7 @@
     if (!c) return;
     for (const n of c.chain) clearFit(n);
     clearPad(c.chain[0]);
-    if (c.frame) clearDrop(c.frame);
+    if (c.frame) { clearDrop(c.frame); c.frame.removeAttribute('data-fr-sheet'); }
     log('comment bar let go (' + why + ')');
     syncPageLock();
   }
@@ -999,6 +1027,7 @@
         const f = findCommentBar();
         if (!f) return;
         cbar = Object.assign(f, { placed: false, sheet: !!f.frame && getComputedStyle(f.frame).position !== 'fixed' });
+        if (cbar.sheet) { f.frame.setAttribute('data-fr-sheet', ''); calmVideos('the comments opened'); }
         log('comment bar found:', describeShort(f.bar), JSON.stringify(rectOf(f.bar)), 'in', f.frame ? describeShort(f.frame) : 'the page',
           '; sized:', f.chain.map(describeShort).join(' < '));
         syncPageLock();
@@ -1052,13 +1081,17 @@
   // rests the open sheet, which is learned the first time (stored) and applied the moment a sheet
   // appears, so it slides in already in place. Re-measured whenever the sheet has rested for
   // SHEET_STILL_FRAMES frames with no finger on the screen (one rect read per frame while a sheet
-  // is open; nothing is written unless the amount changes). Never moves a sheet up.
+  // is open; nothing is written unless the amount changes), and not while the keyboard is on its
+  // way. Moves a sheet up only while the keyboard is up: Instagram doesn't fit the sheet to the
+  // shorter view, so its bar would sit behind the keyboard; it is raised until the bar sits on
+  // the keyboard (before the page lock, iOS scrolled the whole page for that; owner 2026-12-14).
+  // Moves ease (0.25 s), Instagram's own slide and drag are unaffected.
   const SHEET_REST_KEY = '__fr_sheetrest', SHEET_STILL_FRAMES = 3;
   let sheetRest = null, fingers = 0;
   try { const v = parseFloat(localStorage.getItem(SHEET_REST_KEY)); if (v >= 0) sheetRest = v; } catch (_) {}
   addEventListener('touchstart', (e) => { try { fingers = e.touches ? e.touches.length : 1; } catch (_) {} }, { capture: true, passive: true });
   for (const t of ['touchend', 'touchcancel']) {
-    addEventListener(t, (e) => { try { fingers = e.touches ? e.touches.length : 0; } catch (_) {} }, { capture: true, passive: true });
+    addEventListener(t, (e) => { try { fingers = e.touches ? e.touches.length : 0; if (!fingers) kickSheet(); } catch (_) {} }, { capture: true, passive: true });
   }
   const clearDrop = (f) => { if (f.hasAttribute('data-fr-drop')) { f.removeAttribute('data-fr-drop'); f.style.removeProperty('--fr-drop'); } };
   function placeSheet(c, restTop) {
@@ -1066,39 +1099,59 @@
     const colEnd = col.bottom - fr.top; // inside the sheet
     const room = Math.max(0, col.bottom - c.bar.getBoundingClientRect().bottom); // the bar's own space below it
     const vh = document.documentElement.clientHeight || innerHeight;
-    const want = Math.round(Math.min(vh * 0.4, Math.max(0, vh - Math.max(0, bottomGap() - room) - (restTop + colEnd))));
+    const want = Math.round(Math.min(vh * 0.4, Math.max(kbUp ? -vh : 0, vh - Math.max(0, bottomGap() - room) - (restTop + colEnd))));
     if (want === (c.drop || 0)) return;
     c.drop = want;
     if (want) { c.frame.style.setProperty('--fr-drop', want + 'px'); c.frame.setAttribute('data-fr-drop', ''); }
     else clearDrop(c.frame);
     log('comment sheet: moved down', want, 'px (Instagram rests it at', Math.round(restTop) + ', its column ends', Math.round(colEnd), 'into it)');
   }
+  // The per-frame check runs only while something may be moving the sheet: from when it appears,
+  // and again after a touch ends, the keyboard changes, or the 1 s tick sees it elsewhere; it
+  // stops once the sheet has rested SHEET_CALM_FRAMES frames (review 2026-12-14: no idle loop).
+  const SHEET_CALM_FRAMES = 30;
   function watchSheet(c) {
-    if (c.watching || !c.sheet) return;
-    c.watching = true;
-    if (sheetRest !== null) placeSheet(c, sheetRest); // at once: it slides in already in place
-    let last = null, still = 0, placed = null;
+    if (!c || !c.sheet) return;
+    if (!c.watching) {
+      c.watching = true;
+      if (sheetRest !== null) placeSheet(c, sheetRest); // at once: it slides in already in place
+    }
+    c.calm = 0;
+    if (c.loop) return;
+    c.loop = true;
+    let last = null, still = 0;
     const step = () => {
       try {
-        if (cbar !== c || !c.frame.isConnected) return; // let go: the loop ends
+        if (cbar !== c || !c.frame.isConnected) { c.loop = false; return; } // let go
         const top = c.frame.getBoundingClientRect().top - (c.drop || 0); // where Instagram has it
         still = last !== null && Math.abs(top - last) < 0.5 ? still + 1 : 0;
         last = top;
         const vh = document.documentElement.clientHeight || innerHeight;
-        if (still >= SHEET_STILL_FRAMES && !fingers && top < vh / 2 &&
-          (!placed || Math.abs(top - placed.top) >= 1 || placed.kb !== kbUp || placed.gap !== bottomGap())) {
-          placed = { top, kb: kbUp, gap: bottomGap() };
+        const settled = still >= SHEET_STILL_FRAMES && !fingers && !kbComing && !kbLeaving;
+        const p = c.placedAt;
+        if (settled && top < vh / 2 && (!p || Math.abs(top - p.top) >= 1 || p.kb !== kbUp || p.gap !== bottomGap())) {
+          c.placedAt = { top, kb: kbUp, gap: bottomGap() };
           if (!kbUp && top !== sheetRest) {
             sheetRest = top;
             try { localStorage.setItem(SHEET_REST_KEY, String(Math.round(top))); } catch (_) {}
           }
           placeSheet(c, top);
         }
+        c.calm = settled ? c.calm + 1 : 0;
+        if (c.calm >= SHEET_CALM_FRAMES) { c.loop = false; return; }
       } catch (_) {}
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   }
+  const kickSheet = () => { try { if (cbar && cbar.sheet) watchSheet(cbar); } catch (_) {} };
+  // The 1 s tick: has the sheet been moved since it was last placed (by Instagram, with no touch)?
+  function checkSheet() {
+    const c = cbar;
+    if (!c || !c.sheet || c.loop || !c.placedAt) return;
+    if (Math.abs(c.frame.getBoundingClientRect().top - (c.drop || 0) - c.placedAt.top) >= 1) watchSheet(c);
+  }
+
   function fitBar() {
     const c = cbar;
     if (!c) return;
@@ -1114,7 +1167,7 @@
       clearFit(col);
       line = col.getBoundingClientRect().bottom;
       how = '(its column)';
-      watchSheet(c);
+      if (!c.watching) watchSheet(c); // later moves: kickSheet / checkSheet
       for (const n of c.chain.slice(1)) {
         if (getComputedStyle(n).overflowY === 'visible') clearFit(n);
         else setFit(n, line - n.getBoundingClientRect().top);
@@ -2204,9 +2257,24 @@
     } catch (_) {}
   }
 
+  // While the comments are open the reel behind them plays on without buffering (owner
+  // 2026-12-14: friction is for scrolling, not for reading or writing comments).
+  const commenting = () => !!(cbar && cbar.sheet);
+  function calmVideos(why) {
+    for (const v of document.querySelectorAll('video')) {
+      try {
+        if (!v.__frStalling) continue;
+        endStall(v);
+        hideOverlay(v);
+        scheduleStall(v);
+        log('stall ended early (' + why + ')');
+      } catch (_) {}
+    }
+  }
   function stall(el, tok, key) {
     try {
       if (el.__frTok !== tok || srcOf(el) !== key) return;
+      if (commenting()) { scheduleStall(el); return; } // later, once the comments are closed
       if (el.__frHold) return; // a loading hold owns the element (and its rate-0 preload)
       if (el.__frUP) return; // paused by the user's tap
       if (!el.isConnected || el.paused || el.ended || !videoSurface()) return;

@@ -407,7 +407,7 @@ test.describe('UI size', () => {
     await ig.open('/', { config: TUNING, tune: { uiScale: 110 } });
     await ig.runFor(1000);
     const w = await page.evaluate(() => Math.round(screen.width / 1.1));
-    expect(await vp(page)).toBe(`width=${w}, initial-scale=1.1, minimum-scale=1.1, maximum-scale=1.1`);
+    expect(await vp(page)).toBe(`width=${w}, initial-scale=1.1, minimum-scale=1.1, maximum-scale=1.1, shrink-to-fit=no`);
     await openPanel(ig, page);
     await page.fill(field('uiScale'), '100');
     await page.click('[data-fr-tune="save"]');
@@ -424,7 +424,7 @@ test.describe('UI size', () => {
     expect(await vp(page)).toBe('width=device-width, initial-scale=1');
     await page.fill(field('uiScale'), '105');
     await page.click('[data-fr-tune="save"]');
-    expect(await vp(page)).toMatch(/initial-scale=1\.05, minimum-scale=1\.05, maximum-scale=1\.05$/);
+    expect(await vp(page)).toMatch(/initial-scale=1\.05, minimum-scale=1\.05, maximum-scale=1\.05, shrink-to-fit=no$/);
     expect((await tuneStore(page)).uiScale).toBe(105);
   });
 

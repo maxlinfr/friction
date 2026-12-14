@@ -74,7 +74,9 @@ principle 4's "grows with time on the surface".
     short). Nothing inside it is resized (shrinking it opened it part way, #17; growing it snapped
     it to full screen, #19/#20). The whole sheet is moved down instead, so its bar ends on the same
     line, from its first frame (where Instagram rests the sheet is remembered). The page is locked
-    while the sheet is open.
+    while the sheet is open, so with the keyboard up the engine raises the sheet itself until the
+    bar sits on the keyboard. No mid-video buffering while the comments are open (friction is for
+    scrolling, not for reading or writing comments; owner 2026-12-14).
   - *Keyboard:* a downward swipe anywhere (not on the text box itself) closes it, like Messages.
   - *Page lock:* a page that is one fixed screen (a DM thread, a post's comments page) never scrolls
     as a page; the app holds it at the top natively. Their lists scroll inside.

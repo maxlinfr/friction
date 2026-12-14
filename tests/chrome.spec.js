@@ -159,6 +159,47 @@ test('Reels sheet laid out for Safari (#18-#20): moved down whole so the bar end
   expect((await ig.posted('page')).slice(-1)).toEqual([{ type: 'page', lock: false }]);
 });
 
+test('keyboard up in the comments sheet: the sheet is raised so the bar sits on the keyboard (owner 2026-12-14: it was covered)', async ({ ig, page }) => {
+  await ig.open('/reels/', { webkit: true });
+  await sheet18(page);
+  await ig.runFor(1300);
+  const vh = await page.evaluate(() => innerHeight);
+  const barBottom = () => rect(page, 'cbar').then((r) => r.bottom);
+  await expect.poll(barBottom).toBe(vh - 23);
+  // The app shrinks the web view above the keyboard; Instagram's sheet keeps its size.
+  await page.evaluate(() => document.getElementById('cbox').focus());
+  await page.setViewportSize({ width: page.viewportSize().width, height: vh - 300 });
+  await page.evaluate(() => window.__friction.setKeyboard(true, 300));
+  await ig.runFor(300);
+  await expect.poll(barBottom).toBe(vh - 300); // on the keyboard, not behind it
+  expect(await onTop(page)).toBe('cbox');
+  expect(await page.evaluate(() => document.getElementById('sheet').style.transform)).toBe('translateY(95px)'); // Instagram's own, untouched
+  // Keyboard down: back to its place.
+  await page.evaluate(() => document.getElementById('cbox').blur());
+  await page.setViewportSize({ width: page.viewportSize().width, height: vh });
+  await page.evaluate(() => window.__friction.setKeyboard(false, 0));
+  await ig.runFor(300);
+  await expect.poll(barBottom).toBe(vh - 23);
+});
+
+test('no buffering while the comments are open: a stall in progress ends, no new ones start', async ({ ig, page }) => {
+  test.setTimeout(150_000);
+  await ig.open('/reels/', { webkit: true });
+  await ig.play('v1');
+  await ig.runUntilReleased('v1', { step: 250 });
+  const since = await page.evaluate(() => Date.now());
+  const stalls = () => page.evaluate((since) => window.__media.rates('v1', since).filter((r) => r.v === 0).length, since);
+  for (let t = 0; t < 600_000 && (await stalls()) < 1; t += 250) await ig.runFor(250); // play on until one starts (stalls last 450+ ms)
+  expect((await ig.video('v1')).playbackRate).toBe(0); // buffering right now
+  await sheet18(page);
+  await ig.runFor(300);
+  expect((await ig.video('v1')).playbackRate).toBe(1); // ended when the comments opened
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/stall ended early \(the comments opened\)/);
+  const before = await stalls();
+  await ig.runFor(60_000); // about two stalls' worth at this rate
+  expect(await stalls()).toBe(before); // none while they stay open
+});
+
 test('the next comments sheet is in place from its first frame (where Instagram rests it is remembered)', async ({ ig, page }) => {
   await ig.open('/reels/', { webkit: true });
   await sheet18(page);
