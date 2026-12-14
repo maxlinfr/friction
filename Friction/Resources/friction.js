@@ -2455,7 +2455,7 @@
   // In the capture phase on window (the first listener there is), for targets dtReelAt accepts:
   //   - pointerdown / touchstart and all moves: always passed (Instagram's swiping needs them).
   //   - pointerup / touchend: passed for a swipe. For a tap, swallowed (stopImmediatePropagation),
-  //     and Instagram is told the finger slid off and the touch was cancelled (tapEndFor).
+  //     and Instagram is told the touch was cancelled (tapEndFor).
   //   - pointercancel / touchcancel: passed.
   //   - mousedown / mouseup / click / dblclick (compat events, after a tap only): swallowed, and
   //     preventDefault on click / dblclick.
@@ -2950,20 +2950,21 @@
   // remaining events (up, touchend, the compat mouse events and click) kept from Instagram.
   // Instagram must still learn that the touch is over: with no end at all (2026-12-14) it held the
   // press, and a press held on a reel pauses it (issue #23: a double tap to like froze the reel
-  // until the tab was switched). A plain cancel where the finger was, though, it took as a tap and
-  // toggled its mute, flashing its icon on every tap (#8, #12, #16, #17). So the finger is first
-  // moved TAP_SLIDE px sideways (past any tap's slop: not a tap any more), then the touch is
-  // cancelled there: pointermove + pointercancel, and a touchcancel, on the tapped element.
-  const TAP_SLIDE = 50;
+  // until a real press and release). So it gets a pointercancel + touchcancel where the finger
+  // was. It takes that as a tap and toggles its mute (held back and undone, see tapMuteTap), which
+  // flashes its mute icon (#8). Tried 2026-12-14: moving the finger 50 px sideways first, so it
+  // wouldn't be a tap: Instagram then never let go of the press at all (#23 again). The flash is
+  // to be hidden instead, once the Log shows what it is (tapIconProbe).
   const tapIsOurs = (w) => !!w && w.kind !== 'reel'; // our overlay's buttons: never Instagram's
   function tapEndFor(g) {
     const tg = g.target;
     if (!tg || !tg.isConnected) return;
-    const x = g.x + (g.x + TAP_SLIDE < innerWidth ? TAP_SLIDE : -TAP_SLIDE), y = g.y;
-    const PE = typeof PointerEvent === 'function' ? PointerEvent : null;
-    const ptr = { bubbles: true, composed: true, view: window, pointerId: g.id, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y };
-    try { if (PE) tg.dispatchEvent(new PE('pointermove', Object.assign({ cancelable: true, buttons: 1 }, ptr))); } catch (_) {}
-    try { if (PE) tg.dispatchEvent(new PE('pointercancel', Object.assign({ cancelable: false, buttons: 0 }, ptr))); } catch (_) {}
+    const x = g.x, y = g.y;
+    try {
+      const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+      tg.dispatchEvent(new PE('pointercancel', { bubbles: true, cancelable: false, composed: true, view: window,
+        pointerId: g.id, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y }));
+    } catch (_) {}
     try {
       if (typeof TouchEvent !== 'function') return;
       let list = [];
@@ -2971,6 +2972,39 @@
       tg.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true, cancelable: false, composed: true, view: window,
         touches: [], targetTouches: [], changedTouches: list }));
     } catch (_) {}
+  }
+  // For the Log, the first TAP_PROBES taps of a session: the icons on the reel (svg with a label,
+  // or an element over its centre) before the tap and TAP_PROBE_MS after it, so a Report shows
+  // what Instagram's mute flash is made of. Read-only.
+  const TAP_PROBES = 3, TAP_PROBE_MS = 150;
+  let tapProbes = 0;
+  function tapIconSnap(g) {
+    const v = g.reel && g.reel.video, root = (g.reel && (g.reel.root || g.reel.ui)) || document.body;
+    const vr = v ? v.getBoundingClientRect() : null;
+    const out = new Map();
+    for (const svg of root.querySelectorAll('svg')) {
+      const r = svg.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || (vr && !(r.left < vr.right && r.right > vr.left && r.top < vr.bottom && r.bottom > vr.top))) continue;
+      let op = 1;
+      for (let n = svg; n && n !== root; n = n.parentElement) op *= parseFloat(getComputedStyle(n).opacity) || 0;
+      const host = svg.closest('[role="button"],button') || svg.parentElement;
+      out.set(svg, (svg.getAttribute('aria-label') || '(no label)') + ' ' + JSON.stringify(rectOf(svg)) + ' op ' + op.toFixed(2) +
+        ' in ' + describeShort(host));
+    }
+    return out;
+  }
+  function tapIconProbe(g) {
+    if (tapProbes >= TAP_PROBES) return;
+    tapProbes++;
+    let before;
+    try { before = tapIconSnap(g); } catch (_) { return; }
+    setTimeout(() => {
+      try {
+        const after = tapIconSnap(g), lines = [];
+        for (const [svg, d] of after) if (before.get(svg) !== d) lines.push(d);
+        log('tap: icons that appeared or changed on the reel', TAP_PROBE_MS, 'ms after a tap:', lines.join(' | ') || 'none');
+      } catch (_) {}
+    }, TAP_PROBE_MS);
   }
   // Safety net, and the evidence for the Log: Instagram pausing the tapped reel shortly after a
   // tap (not our pause, no hold or stall, no finger down) means it still thought a press was held.
@@ -3004,6 +3038,7 @@
     }
     try {
       if (g.kind === 'reel') {
+        tapIconProbe(g);
         tapEndFor(g);
         const v = g.reel.video;
         tapLast = { video: v, at: now() };

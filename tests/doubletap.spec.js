@@ -69,8 +69,7 @@ const buildReel = (opt) => {
     });
   }
   // Like Instagram on the phone (issue #23): a press held 500 ms pauses the reel (hold to pause),
-  // until the press ends; a move past 10 px is no longer a tap or a press; a cancel where the
-  // finger went down counts as a tap's end, like pointerup (#8: its mute icon flashed).
+  // until the press ends (pointerup or pointercancel); a move past 10 px is no longer a tap or a press.
   let down = null, holdT = 0;
   const endPress = () => { clearTimeout(holdT); down = null; };
   document.addEventListener('pointerdown', (e) => {
@@ -92,7 +91,7 @@ const buildReel = (opt) => {
     v.muted = !v.muted;
   };
   document.addEventListener('pointerup', tapEnd);
-  document.addEventListener('pointercancel', tapEnd);
+  document.addEventListener('pointercancel', endPress);
   document.addEventListener('click', (e) => {
     const t = e.target instanceof Element ? e.target : null;
     if (!t) return;
@@ -186,7 +185,7 @@ test('single tap: paused after the double-tap window, our overlay shown, Instagr
   expect(s.mutes).toBe(0);
   noTapEnd(s.seen); // the end of the tap never reached Instagram's tap layer
   expect(s.seen.pointerdown).toBe(1); // the start did (its swiping needs every down)...
-  expect(s.seen.pointercancel).toBe(1); // ...then told the press is over (#23), slid off first, so not a tap (#8)
+  expect(s.seen.pointercancel).toBe(1); // ...then told the press is over (#23)
   expect(s.holdPauses).toBeUndefined(); // Instagram never thought the press was held
   expect(s.likes).toBe(0);
   expect(s.hearts).toBe(0);

@@ -110,8 +110,9 @@ principle 4's "grows with time on the surface".
   reopened. Not friction; can be switched off ("UI: … start with sound").
 - **Reels taps work like the app** (decided 2026-12-02, revised 2026-12-09). Taps on a reel's video
   are the engine's, not Instagram's (Instagram muted on touch, so a double tap also toggled sound).
-    Instagram is told a tap's touch ended as if the finger slid off (a plain cancel it took as a
-    tap and flashed its mute icon; no end at all and it held the press, pausing the reel, #23).
+    Instagram is told a tap's touch was cancelled: with no end at all it held the press and the
+    reel froze (#23); a cancel made to look like a slide-off it never let go of either. It takes
+    the cancel as a tap, so its mute icon flashes (the toggle itself is undone): to be hidden.
   - One tap pauses: a play symbol in the middle, and a see-through sound button above it that
     toggles sound through Instagram's own mute (so it carries to the next reels). Tap again to play.
   - A double tap pops a heart and presses the reel's own Like: never unlike, never a comment's like.
