@@ -458,14 +458,24 @@ test('a small control Instagram placed inside the inset (a close button) moves b
 // Issue #24 (2026-12-14): on Reels (no gap) the Share panel, a white fixed layer over the whole
 // screen holding a dialog, had its close X under the Dynamic Island. It gets the inset inside its
 // own box; the reel and the see-through dimming behind it are left alone.
-test('Reels: a full-screen popup (Share) starts below the status bar; the reel and the dimming do not move', async ({ ig, page }) => {
+// Built like report #24's layout: Instagram's dialog (role=dialog, relative) is an ancestor of the
+// white fixed panel; the panel's 56 px header row (padding 7px 16px) holds the X.
+for (const inside of [true, false]) test('Reels: a full-screen popup (Share) starts below the status bar; the reel and the dimming do not move' +
+  (inside ? '' : ' (panel holding the dialog)'), async ({ ig, page }) => {
   await ig.open('/reels/');
   await build(page, 'reels');
   await setSat(page, SAT);
   await ig.runFor(1100);
-  await page.evaluate(() => {
+  await page.evaluate((inside) => {
     document.body.appendChild(fixedDiv('dim', 'bottom:0;z-index:12;background:rgba(12,16,20,0.7)'));
-    const p = document.body.appendChild(fixedDiv('share', 'bottom:0;z-index:12;background:rgb(255,255,255)'));
+    let host = document.body;
+    if (inside) {
+      host = host.appendChild(document.createElement('div'));
+      host.setAttribute('role', 'dialog');
+      host.setAttribute('aria-label', 'Share');
+      host.style.cssText = 'position:relative;width:40px;margin:127px auto 0';
+    }
+    const p = host.appendChild(fixedDiv('share', 'bottom:0;z-index:12;background:rgb(255,255,255)'));
     const head = p.appendChild(document.createElement('div'));
     head.style.cssText = 'height:56px;padding:7px 16px;box-sizing:border-box';
     const x = head.appendChild(document.createElement('div'));
@@ -474,9 +484,9 @@ test('Reels: a full-screen popup (Share) starts below the status bar; the reel a
     x.setAttribute('aria-label', 'Close');
     x.style.cssText = 'width:24px;height:24px';
     const d = p.appendChild(document.createElement('div'));
-    d.setAttribute('role', 'dialog');
+    if (!inside) d.setAttribute('role', 'dialog');
     d.textContent = 'Share';
-  });
+  }, inside);
   await ig.runFor(1100);
   expect((await rect(page, 'sharex')).top).toBe(7 + SAT);
   expect(await rect(page, 'share')).toEqual({ top: 0, bottom: 812, height: 812 }); // its white still fills the status bar
@@ -488,4 +498,20 @@ test('Reels: a full-screen popup (Share) starts below the status bar; the reel a
   await page.evaluate(() => document.getElementById('share').remove());
   await ig.runFor(1100);
   expect(await page.evaluate(() => document.querySelectorAll('[data-fr-modaltop]').length)).toBe(0);
+});
+
+test('Reels: a popup sliding up from the bottom is placed from its first frame, not after it lands', async ({ ig, page }) => {
+  await ig.open('/reels/');
+  await build(page, 'reels');
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  await page.evaluate(() => {
+    const d = document.body.appendChild(document.createElement('div'));
+    d.setAttribute('role', 'dialog');
+    const p = d.appendChild(fixedDiv('share', 'bottom:0;z-index:12;background:rgb(12,16,20);transform:translateY(60%)'));
+    p.appendChild(document.createElement('div')).id = 'sharex';
+  });
+  await ig.runFor(20); // one frame: neither the 1 s tick nor a throttled observer run
+  const first = await page.evaluate(() => document.getElementById('share').hasAttribute('data-fr-modaltop'));
+  expect(first).toBe(true);
 });

@@ -607,6 +607,7 @@
   // Anything else waits at least 250 ms between checks, to stay cheap on a busy page.
   // Shared with the status-bar gap below (started by whichever of the two is on).
   let dockObs = null, lastObs = 0, obsTrail = 0;
+  let panelRaf = 0; // a Reels popup check queued for the next frame (syncReelsPanel)
   // The checks a page change needs. A burst of changes inside the 250 ms window still gets one run
   // at its end (review 2026-12-14: without it, the last change of a burst, such as the comments
   // sheet opening, waited for the 1 s tick).
@@ -626,6 +627,10 @@
         // Gap: new nodes may be a new page's header. Look at the top edge in the next animation
         // frame (before it is painted), at most once per frame.
         if (gapOn && !gapRaf && ms.some((m) => m.addedNodes.length > 0)) gapRaf = requestAnimationFrame(gapFrame);
+        // Reels: a popup opening (Share, #24) is placed in the same frame, not up to 250 ms later.
+        else if (!gapOn && !panelRaf && ms.some((m) => m.addedNodes.length > 0) && FULL_SCREEN()) {
+          panelRaf = requestAnimationFrame(() => { panelRaf = 0; syncReelsPanel(); });
+        }
         const lost = !!tabBar && !tabBar.isConnected;
         // Only new nodes inside the bar need an immediate restyle (a badge toggling attributes
         // doesn't); cheapest checks first, stop at the first hit.
@@ -861,7 +866,7 @@
   // issue #24: white, fixed 0,0 to the bottom) put its close X under the Dynamic Island. Such a
   // panel gets the inset as a transparent top border inside its own box, like a DM thread: its
   // background still fills the status bar, its content starts below it. Only opaque, tall, fixed
-  // layers at the top edge that hold a dialog and no video (not the reel, not the see-through dimming).
+  // layers at the top edge, part of a dialog, with no video (not the reel, not the see-through dimming).
   const modalTagged = new Set();
   function topInset() {
     ensureGapCss();
@@ -886,9 +891,14 @@
     const cs = getComputedStyle(n);
     if (cs.position !== 'fixed' || !opaqueBg(cs.backgroundColor)) return false;
     const r = n.getBoundingClientRect();
-    if (r.top > 1 || r.bottom <= 1 || r.width < innerWidth * 0.9 || r.height < innerHeight * 0.5) return false;
-    // A popup (it holds a dialog: report #24's Share), never the reel's own layers.
-    return (n.getAttribute('role') === 'dialog' || !!n.querySelector('[role="dialog"]')) &&
+    if (r.width < innerWidth * 0.9) return false;
+    // At the top edge, or full height and placed at top 0 but still sliding up (a transform).
+    const atTop = r.top <= 1 && r.bottom > 1 && r.height >= innerHeight * 0.5;
+    const sliding = (parseFloat(cs.top) || 0) <= 1 && r.height >= innerHeight * 0.9 && r.top < innerHeight;
+    if (!atTop && !sliding) return false;
+    // A popup (part of a dialog: report #24's Share panel sits inside one, with the dialog as its
+    // ancestor; others may hold one), never the reel's own layers.
+    return (!!n.closest('[role="dialog"]') || !!n.querySelector('[role="dialog"]')) &&
       !n.querySelector('video,[id^="clipsoverlay"],[data-fr-reelbox]');
   }
   function syncReelsPanel() {
@@ -901,8 +911,8 @@
       }
       if (!on || topInset() <= 0) return;
       const seen = new Set();
-      for (const fx of [0.1, 0.5, 0.9]) {
-        for (const hit of document.elementsFromPoint(innerWidth * fx, 1)) {
+      for (const [fx, fy] of [[0.1, 0], [0.5, 0], [0.9, 0], [0.5, 0.92]]) { // 0.92: one sliding up from the bottom
+        for (const hit of document.elementsFromPoint(innerWidth * fx, fy ? innerHeight * fy : 1)) {
           for (let n = hit; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
             if (seen.has(n)) break;
             seen.add(n);
