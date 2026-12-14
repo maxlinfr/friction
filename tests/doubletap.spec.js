@@ -68,18 +68,31 @@ const buildReel = (opt) => {
       v.muted = window.ig.igMuted;
     });
   }
-  let down = null;
-  document.addEventListener('pointerdown', (e) => { down = onTapLayer(e) ? { x: e.clientX, y: e.clientY } : null; });
-  document.addEventListener('pointercancel', () => { down = null; });
-  document.addEventListener('pointerup', (e) => {
-    if (muteOn !== 'pointerup') return;
+  // Like Instagram on the phone (issue #23): a press held 500 ms pauses the reel (hold to pause),
+  // until the press ends; a move past 10 px is no longer a tap or a press; a cancel where the
+  // finger went down counts as a tap's end, like pointerup (#8: its mute icon flashed).
+  let down = null, holdT = 0;
+  const endPress = () => { clearTimeout(holdT); down = null; };
+  document.addEventListener('pointerdown', (e) => {
+    endPress();
+    if (!onTapLayer(e)) return;
+    down = { x: e.clientX, y: e.clientY };
+    holdT = setTimeout(() => { if (down) { window.ig.holdPauses = (window.ig.holdPauses || 0) + 1; v.pause(); } }, 500);
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) endPress();
+  });
+  const tapEnd = (e) => {
     const d = down;
-    down = null;
+    endPress();
+    if (muteOn !== 'pointerup') return;
     if (!onTapLayer(e) || window.ig.noMute || !d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;
     window.ig.mutes++;
     window.ig.lastMute = { x: e.clientX, y: e.clientY, trusted: e.isTrusted };
     v.muted = !v.muted;
-  });
+  };
+  document.addEventListener('pointerup', tapEnd);
+  document.addEventListener('pointercancel', tapEnd);
   document.addEventListener('click', (e) => {
     const t = e.target instanceof Element ? e.target : null;
     if (!t) return;
@@ -134,6 +147,32 @@ async function pauseByTap(ig, page) {
   expect((await state(page)).paused).toBe(true);
 }
 
+test('double tap to like (issue #23): the reel keeps playing, Instagram never thinks a press is held', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await tapVideo(page, 2, AWAY);
+  await ig.runFor(2000);
+  const s = await state(page);
+  expect(s.likes).toBe(1);
+  expect(s.paused).toBe(false);
+  expect(s.holdPauses).toBeUndefined();
+  expect(s.mutes).toBe(0);
+});
+
+test('safety net: Instagram pausing the reel right after a tap anyway gets it played again', async ({ ig, page }) => {
+  await playingReel(ig, page);
+  await tapVideo(page, 2, AWAY);
+  await ig.runFor(300);
+  await page.evaluate(() => document.getElementById('v1').pause()); // Instagram, still thinking a press is held
+  await ig.runFor(100);
+  expect((await state(page)).paused).toBe(false);
+  expect(await logs(page)).toMatch(/tap: Instagram paused the reel \d+ ms after a tap/);
+  // Later, a pause of Instagram's is its own business.
+  await ig.runFor(2000);
+  await page.evaluate(() => document.getElementById('v1').pause());
+  await ig.runFor(100);
+  expect((await state(page)).paused).toBe(true);
+});
+
 test('single tap: paused after the double-tap window, our overlay shown, Instagram saw nothing', async ({ ig, page }) => {
   await playingReel(ig, page);
   await tapVideo(page, 1, AWAY);
@@ -147,8 +186,8 @@ test('single tap: paused after the double-tap window, our overlay shown, Instagr
   expect(s.mutes).toBe(0);
   noTapEnd(s.seen); // the end of the tap never reached Instagram's tap layer
   expect(s.seen.pointerdown).toBe(1); // the start did (its swiping needs every down)...
-  expect(s.seen.pointercancel).toBeUndefined(); // ...and no cancel of ours: Instagram took one as a tap's end and flashed its mute icon (#8, #16, #17)
-  expect(s.seen.touchcancel).toBeUndefined();
+  expect(s.seen.pointercancel).toBe(1); // ...then told the press is over (#23), slid off first, so not a tap (#8)
+  expect(s.holdPauses).toBeUndefined(); // Instagram never thought the press was held
   expect(s.likes).toBe(0);
   expect(s.hearts).toBe(0);
   // Over the video's box; play symbol centred, sound button 16 px above it; only they take taps.

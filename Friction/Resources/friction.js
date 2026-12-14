@@ -2454,11 +2454,8 @@
   // Instagram must not get the end of a tap on the video area, but it must get every swipe whole.
   // In the capture phase on window (the first listener there is), for targets dtReelAt accepts:
   //   - pointerdown / touchstart and all moves: always passed (Instagram's swiping needs them).
-  //   - pointerup / touchend: passed for a swipe. For a tap, swallowed (stopImmediatePropagation).
-  //     Instagram gets nothing in its place: a synthetic pointercancel / touchcancel (until
-  //     2026-12-14) was taken by Instagram as the end of a tap and toggled its mute, flashing its
-  //     mute icon on every tap (reports #8, #12, #16, #17: "muted=… during pointerup, after the
-  //     tap, up kept from Instagram", i.e. caused by our own code in that pointerup).
+  //   - pointerup / touchend: passed for a swipe. For a tap, swallowed (stopImmediatePropagation),
+  //     and Instagram is told the finger slid off and the touch was cancelled (tapEndFor).
   //   - pointercancel / touchcancel: passed.
   //   - mousedown / mouseup / click / dblclick (compat events, after a tap only): swallowed, and
   //     preventDefault on click / dblclick.
@@ -2951,7 +2948,48 @@
   // Instagram sees every down / move / up of a swipe (its Reels swiping needs them: hiding the
   // downs and ups broke swiping, 2026-12-09). Only once a gesture is decided to be a tap are its
   // remaining events (up, touchend, the compat mouse events and click) kept from Instagram.
+  // Instagram must still learn that the touch is over: with no end at all (2026-12-14) it held the
+  // press, and a press held on a reel pauses it (issue #23: a double tap to like froze the reel
+  // until the tab was switched). A plain cancel where the finger was, though, it took as a tap and
+  // toggled its mute, flashing its icon on every tap (#8, #12, #16, #17). So the finger is first
+  // moved TAP_SLIDE px sideways (past any tap's slop: not a tap any more), then the touch is
+  // cancelled there: pointermove + pointercancel, and a touchcancel, on the tapped element.
+  const TAP_SLIDE = 50;
   const tapIsOurs = (w) => !!w && w.kind !== 'reel'; // our overlay's buttons: never Instagram's
+  function tapEndFor(g) {
+    const tg = g.target;
+    if (!tg || !tg.isConnected) return;
+    const x = g.x + (g.x + TAP_SLIDE < innerWidth ? TAP_SLIDE : -TAP_SLIDE), y = g.y;
+    const PE = typeof PointerEvent === 'function' ? PointerEvent : null;
+    const ptr = { bubbles: true, composed: true, view: window, pointerId: g.id, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y };
+    try { if (PE) tg.dispatchEvent(new PE('pointermove', Object.assign({ cancelable: true, buttons: 1 }, ptr))); } catch (_) {}
+    try { if (PE) tg.dispatchEvent(new PE('pointercancel', Object.assign({ cancelable: false, buttons: 0 }, ptr))); } catch (_) {}
+    try {
+      if (typeof TouchEvent !== 'function') return;
+      let list = [];
+      try { if (typeof Touch === 'function') list = [new Touch({ identifier: g.touchId || 0, target: tg, clientX: x, clientY: y })]; } catch (_) {}
+      tg.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true, cancelable: false, composed: true, view: window,
+        touches: [], targetTouches: [], changedTouches: list }));
+    } catch (_) {}
+  }
+  // Safety net, and the evidence for the Log: Instagram pausing the tapped reel shortly after a
+  // tap (not our pause, no hold or stall, no finger down) means it still thought a press was held.
+  // The reel is played again.
+  const TAP_PAUSE_MS = 1500;
+  let tapLast = null; // { video, at }
+  addEventListener('pause', (e) => {
+    try {
+      const el = e.target, t = tapLast;
+      if (!t || el !== t.video || now() - t.at > TAP_PAUSE_MS || el.__frUP || el.__frHold || el.__frStalling || fingers) return;
+      if (!tapOn() || dtSheetOpen(el)) return;
+      // Still the reel on screen (a swipe to the next one pauses the old one: that one stays paused).
+      const r = el.getBoundingClientRect(), cy = r.top + r.height / 2;
+      if (cy < 0 || cy > innerHeight || visArea(r) < r.width * r.height * 0.5) return;
+      log('tap: Instagram paused the reel', Math.round(now() - t.at), 'ms after a tap (a press it thinks is held); playing it again');
+      tapLast = null;
+      try { el.play(); } catch (_) {}
+    } catch (_) {}
+  }, true);
   // Decides once whether the gesture was a tap, and acts on it. Later events of it ask again.
   function tapDecide(g, x, y) {
     if (g.done) return g.tap;
@@ -2966,7 +3004,9 @@
     }
     try {
       if (g.kind === 'reel') {
+        tapEndFor(g);
         const v = g.reel.video;
+        tapLast = { video: v, at: now() };
         // The sound changed anyway: not through the muted property, so nothing could hold it back.
         if (v && !!rawGet(v, 'muted') !== g.muted0 && !tapMuteLogged) {
           tapMuteLogged = true;
@@ -3051,7 +3091,8 @@
   addEventListener('touchstart', (e) => {
     try {
       if (!e.isTrusted || !tapOn()) return;
-      const g = tapG;
+      const g = tapG, t = e.changedTouches && e.changedTouches[0];
+      if (g && !g.done && t) g.touchId = t.identifier;
       if (e.touches && e.touches.length > 1 && g && !g.done) { g.moved = true; tapNotTap(g, 'a second finger'); }
       if (g && !g.done ? tapIsOurs(g) : tapIsOurs(tapWhat(e))) e.stopImmediatePropagation();
     } catch (_) {}
