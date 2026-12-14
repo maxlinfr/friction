@@ -222,6 +222,7 @@
       applyVisuals();
       syncSurfaceAttr();
       dismissAppNag();
+      syncBottomGap();
       syncCommentBar();
       syncBounce();
       if (++tick % 5 === 0) sendScroll(false); // heavy scroll: re-check at most every 5 s
@@ -367,7 +368,9 @@
       'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}' +
       // The boxes around the comment bar, sized to end at the bottom line (see syncCommentBar).
       '[data-fr-fit]{height:var(--fr-fit) !important;max-height:var(--fr-fit) !important;min-height:0 !important;' +
-        'flex:0 0 auto !important;box-sizing:border-box !important}';
+        'flex:0 0 auto !important;box-sizing:border-box !important}' +
+      // The comment bar's column keeps room under the bar for the bottom gap (see fitBar).
+      '[data-fr-cpad]{padding-bottom:calc(var(--fr-pb0,0px) + var(--fr-cpad,0px)) !important}';
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -590,6 +593,7 @@
         lastObs = t;
         syncDock(false);
         dismissAppNag();
+        syncBottomGap();
         syncCommentBar();
       } catch (_) {}
     });
@@ -630,6 +634,9 @@
       // the keyboard). Its content starts below the inset via a transparent top border inside its
       // own box (border-box), which also keeps Instagram's padding and its background under it.
       G + '[data-fr-top="full"]{box-sizing:border-box !important;border-top:var(--fr-sat) solid transparent !important}' +
+      // A DM thread's composer stays off the screen's bottom edge (syncBottomGap): the same kind of
+      // border at the bottom, so the chat above it shrinks instead of being covered.
+      'html[data-fr-gap][data-fr-dmgap] [data-fr-top="full"]{border-bottom:var(--fr-botgap,0px) solid transparent !important}' +
       // z-index 11: above page content (Instagram's nav row is z 11, earlier in the DOM) and moved
       // headers (z 1), below Instagram's modal portals (z 12), so a popup's dimming covers the
       // status bar too. Hidden, not display:none, so its height (the resolved inset) can be read.
@@ -819,11 +826,47 @@
       kbUp = up;
       log('keyboard (from the app):', up ? 'up, ' + Math.round(Number(height) || 0) + ' pt' : 'down');
       document.documentElement.toggleAttribute('data-fr-kbup', up);
+      syncBottomGap();
       syncCommentBar();
     } catch (_) {}
   };
   const isTextBox = (t) => t instanceof Element && t.matches('textarea,input,[contenteditable="true"],[role="textbox"]') &&
     !t.closest('[data-fr-tune]');
+
+  // Bottom gap (owner 2026-12-14): edge to edge, a text box at the bottom (a DM composer, the
+  // comment bar) hugged the screen's bottom edge. In the app it sits BOTTOM_GAP px above the home
+  // indicator instead (on the owner's phone 34 + 12 = 46 px, about where the screenshots' grey pill
+  // is). Never by drawing over the page: the DM layer gets a bottom border inside its own box and
+  // the comment bar's column a bottom padding, so the chat / comment list above gets shorter and
+  // the newest message stays in view. None while the keyboard is up (the box sits on the keyboard)
+  // or on a phone without a home indicator. --fr-sab can be set inline on <html> (tests).
+  const BOTTOM_GAP = 12;
+  let sabProbe = null, botGap = -1;
+  function bottomGap() {
+    if (kbUp || !hasApp() || !document.body) return 0;
+    if (!sabProbe || !sabProbe.isConnected) {
+      sabProbe = sabProbe || document.createElement('div');
+      sabProbe.setAttribute('aria-hidden', 'true');
+      sabProbe.style.cssText = 'position:fixed;left:0;bottom:0;width:0;margin:0;padding:0;border:0;visibility:hidden;' +
+        'pointer-events:none;height:var(--fr-sab,env(safe-area-inset-bottom,0px))';
+      document.body.appendChild(sabProbe);
+    }
+    const sab = parseFloat(getComputedStyle(sabProbe).height) || 0;
+    return sab > 0 ? Math.round(sab + BOTTOM_GAP) : 0;
+  }
+  function syncBottomGap() {
+    try {
+      const root = document.documentElement;
+      if (!root) return;
+      const g = bottomGap();
+      if (g !== botGap) {
+        botGap = g;
+        root.style.setProperty('--fr-botgap', g + 'px');
+        log('bottom gap:', g ? g + ' px' : 'none', kbUp ? '(keyboard up)' : '');
+      }
+      root.toggleAttribute('data-fr-dmgap', g > 0 && !!EFFECTS.gap && location.pathname.startsWith('/direct/t/'));
+    } catch (_) {}
+  }
 
   // Page lock: a page that is one fixed screen (a DM thread, a post's comments page: their lists
   // scroll inside) never scrolls as a page. The app holds the page at the top natively, before
@@ -879,6 +922,7 @@
     cbar = null;
     if (!c) return;
     for (const n of c.chain) clearFit(n);
+    clearPad(c.chain[0]);
     log('comment bar let go (' + why + ')');
   }
   function syncCommentBar() {
@@ -911,10 +955,33 @@
     if (!n.hasAttribute('data-fr-fit')) n.setAttribute('data-fr-fit', '');
   };
   const clearFit = (n) => { if (n.hasAttribute('data-fr-fit')) { n.removeAttribute('data-fr-fit'); n.style.removeProperty('--fr-fit'); } };
+  // Room under the bar for the bottom gap: a bottom padding on its column (on top of the column's
+  // own), only as much as the bar doesn't already have below it. Inside a column of fixed height
+  // the bar moves up and the list gets shorter; a column sized to its contents grows instead.
+  const curPad = (n) => n.hasAttribute('data-fr-cpad') ? parseFloat(n.style.getPropertyValue('--fr-cpad')) || 0 : 0;
+  function padBar(c, gap) {
+    const col = c.chain[0];
+    const room = col.getBoundingClientRect().bottom - c.bar.getBoundingClientRect().bottom - curPad(col);
+    const need = Math.max(0, Math.round(gap - Math.max(0, room)));
+    if (need === curPad(col)) return;
+    if (!need) { clearPad(col); return; }
+    if (!col.hasAttribute('data-fr-cpad')) {
+      col.style.setProperty('--fr-pb0', getComputedStyle(col).paddingBottom || '0px');
+      col.setAttribute('data-fr-cpad', '');
+    }
+    col.style.setProperty('--fr-cpad', need + 'px');
+  }
+  const clearPad = (n) => {
+    if (!n.hasAttribute('data-fr-cpad')) return;
+    n.removeAttribute('data-fr-cpad');
+    n.style.removeProperty('--fr-cpad');
+    n.style.removeProperty('--fr-pb0');
+  };
   function fitBar() {
     const c = cbar;
     if (!c) return;
     const col = c.chain[0]; // the column holding the list and the bar
+    padBar(c, tabBarShows() ? 0 : bottomGap()); // first: the column may grow
     let line, how;
     if (c.frame && getComputedStyle(c.frame).position !== 'fixed') {
       // A sheet that slides in (the Reels comments sheet). Instagram sizes the sheet to its
@@ -950,28 +1017,37 @@
   }
   try { addEventListener('resize', () => { try { syncCommentBar(); } catch (_) {} }); } catch (_) {}
 
-  // A tap above the focused text box (on the chat, on the comment list) closes the keyboard, like
-  // the app (owner 2026-12-12). Only a tap (not a scroll), never on a control or another text
-  // box. DM threads and the comment bar.
-  let kbDown = null;
-  document.addEventListener('pointerdown', (e) => {
-    try { kbDown = e.isTrusted && e.isPrimary ? { x: e.clientX, y: e.clientY, at: now() } : null; } catch (_) {}
-  }, true);
-  document.addEventListener('pointerup', (e) => {
+  // A downward swipe closes the keyboard, like iOS Messages (owner 2026-12-14; it replaces the
+  // tap above the text box). Any page, while a text box has focus: one finger, mostly downward,
+  // at least SWIPE_DOWN px. Not a swipe that starts on the text box itself (selecting text) or in
+  // the tuning panel; a move up or sideways first cancels it. Passive: the list still scrolls.
+  const SWIPE_DOWN = 40;
+  let swipe = null;
+  document.addEventListener('touchstart', (e) => {
     try {
-      const d = kbDown;
-      kbDown = null;
-      if (!d || !e.isTrusted) return;
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10 || now() - d.at > 500) return;
-      const a = document.activeElement;
-      if (!isTextBox(a) || !(location.pathname.startsWith('/direct/t/') || (cbar && a === cbar.box))) return;
+      swipe = null;
+      if (!e.touches || e.touches.length !== 1 || !isTextBox(document.activeElement)) return;
       const t = e.target;
-      if (!(t instanceof Element) || t.closest('textarea,input,[contenteditable="true"],[role="textbox"],button,[role="button"],a,[data-fr-tune]')) return;
-      if (e.clientY >= a.getBoundingClientRect().top - 8) return; // at or below the text box: the composer
-      a.blur();
-      log('keyboard closed by a tap above the text box');
+      if (t instanceof Element && (document.activeElement.contains(t) || t.closest('[data-fr-tune]'))) return;
+      swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY };
     } catch (_) {}
-  }, true);
+  }, { capture: true, passive: true });
+  document.addEventListener('touchmove', (e) => {
+    try {
+      const s = swipe;
+      if (!s || !e.touches || e.touches.length !== 1) { swipe = null; return; }
+      const dx = e.touches[0].clientX - s.x, dy = e.touches[0].clientY - s.y;
+      if (dy < -20 || Math.abs(dx) > 40) { swipe = null; return; }
+      if (dy < SWIPE_DOWN || dy < Math.abs(dx) * 1.5) return;
+      swipe = null;
+      const a = document.activeElement;
+      if (!isTextBox(a)) return;
+      a.blur();
+      log('keyboard closed by a downward swipe');
+    } catch (_) {}
+  }, { capture: true, passive: true });
+  document.addEventListener('touchend', () => { swipe = null; }, { capture: true, passive: true });
+  document.addEventListener('touchcancel', () => { swipe = null; }, { capture: true, passive: true });
 
   // For the Log: how the page moves while the keyboard opens or closes. For 1.5 s after a text box
   // gains or loses focus, one line per frame in which something changed: page scroll, visual
@@ -1099,6 +1175,7 @@
       // A locked page (a DM thread, even while it loads and is taller than the screen, owner
       // 2026-12-12) is always still; the app keeps it from scrolling at all (syncPageLock).
       syncPageLock();
+      syncBottomGap(); // also on every page change (syncBounce runs on pushState / popstate)
       const still = !!EFFECTS.noBounce && (pageLocked || se.scrollHeight <= (root.clientHeight || innerHeight) + 2);
       if (still !== root.hasAttribute('data-fr-still')) {
         root.toggleAttribute('data-fr-still', still);

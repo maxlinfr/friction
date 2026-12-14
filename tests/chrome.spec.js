@@ -110,6 +110,62 @@ test('outside the app (no message handler) the comment bar is left alone', async
   expect(await page.evaluate(() => document.querySelector('[data-fr-fit]'))).toBe(null);
 });
 
+test('bottom gap: on a phone with a home indicator the comment bar sits 46 px up, the list gets shorter', async ({ ig, page }) => {
+  await ig.open('/p/Abc123/comments/', { webkit: true });
+  await page.evaluate((addBar) => {
+    document.documentElement.style.setProperty('--fr-sab', '34px');
+    const col = document.body.appendChild(document.createElement('main'));
+    col.id = 'col';
+    col.style.cssText = 'position:absolute;left:0;right:0;top:0;display:flex;flex-direction:column;height:' + (innerHeight + 60) + 'px';
+    const list = col.appendChild(document.createElement('div'));
+    list.id = 'list';
+    list.style.cssText = 'flex:1;min-height:0;overflow:auto;background:#eee';
+    new Function('return ' + addBar)()(col);
+  }, addBar.toString());
+  await ig.runFor(1600);
+  const vh = await page.evaluate(() => innerHeight);
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 46 - 50, bottom: vh - 46 }); // its own 17 px margin is part of the 46
+  expect((await rect(page, 'list')).bottom).toBe(vh - 46 - 50);
+  await page.evaluate(() => window.__friction.setKeyboard(true, 300)); // on the keyboard: its own margin only
+  await ig.runFor(300);
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 17 - 50, bottom: vh - 17 });
+});
+
+test('a downward swipe closes the keyboard; a swipe up, sideways or on the text box does not', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/', { webkit: true });
+  await page.evaluate(() => {
+    const list = document.body.appendChild(document.createElement('div'));
+    list.id = 'list';
+    list.style.cssText = 'position:fixed;left:0;right:0;top:0;height:500px';
+    const t = document.body.appendChild(document.createElement('textarea'));
+    t.id = 'msg';
+    t.style.cssText = 'position:fixed;left:0;bottom:0;width:300px;height:30px';
+    // Touch input isn't available here: events with a touches list, like WebKit's on the phone.
+    window.swipeOn = (id, dx, dy) => {
+      const el = document.getElementById(id);
+      const fire = (type, x, y) => {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] });
+        el.dispatchEvent(e);
+      };
+      fire('touchstart', 100, 100);
+      for (let i = 1; i <= 4; i++) fire('touchmove', 100 + dx * i / 4, 100 + dy * i / 4);
+      fire('touchend');
+    };
+  });
+  await ig.runFor(300);
+  const focused = () => page.evaluate(() => document.activeElement && document.activeElement.id);
+  const focus = () => page.evaluate(() => document.getElementById('msg').focus());
+  await focus();
+  for (const [id, dx, dy] of [['list', 0, -80], ['list', 80, 30], ['msg', 0, 80], ['list', 0, 25]]) {
+    await page.evaluate(([id, dx, dy]) => window.swipeOn(id, dx, dy), [id, dx, dy]);
+    expect(await focused(), id + ' ' + dx + ',' + dy).toBe('msg');
+  }
+  await page.evaluate(() => window.swipeOn('list', 10, 80));
+  expect(await focused()).not.toBe('msg');
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/keyboard closed by a downward swipe/);
+});
+
 test('page lock: on for DM threads and comments pages, off elsewhere (message to the app)', async ({ ig, page }) => {
   await ig.open('/direct/t/12345/', { webkit: true });
   await ig.runFor(1100);

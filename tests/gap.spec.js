@@ -143,6 +143,26 @@ test('DM thread: the full-height chat starts below the inset and its composer st
   expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(vh); // no extra scroll
 });
 
+test('DM thread in the app: the composer sits above the home indicator and the chat shrinks (not covered); none with the keyboard up', async ({ ig, page }) => {
+  await ig.open('/direct/t/12345/', { webkit: true });
+  await build(page, 'dm');
+  await setSat(page, SAT);
+  await page.evaluate(() => document.documentElement.style.setProperty('--fr-sab', '34px'));
+  await ig.runFor(1100);
+  const vh = await page.evaluate(() => innerHeight);
+  const comp = await rect(page, 'composer');
+  expect(comp.bottom).toBe(vh - 46); // 34 px home indicator + 12
+  expect(comp.height).toBe(78);
+  expect((await rect(page, 'msgs')).bottom).toBe(comp.top); // the newest message ends above the composer
+  expect((await rect(page, 'chat')).bottom).toBe(vh); // the layer itself is not resized
+  await page.evaluate(() => window.__friction.setKeyboard(true, 300));
+  await ig.runFor(100);
+  expect((await rect(page, 'composer')).bottom).toBe(vh); // on the keyboard
+  await page.evaluate(() => window.__friction.setKeyboard(false, 0));
+  await ig.runFor(100);
+  expect((await rect(page, 'composer')).bottom).toBe(vh - 46);
+});
+
 test('Reels: nothing moves and there is no strip', async ({ ig, page }) => {
   await ig.open('/reels/');
   await build(page, 'reels');

@@ -65,6 +65,11 @@ principle 4's "grows with time on the surface".
     off or scroll away, and the list fills the rest. Not position:fixed (inside Instagram's sheet a
     fixed bar wasn't painted on the phone, report #15). In the Reels sheet it moves with the sheet
     when dragged. Only styled, never moved in the DOM. In the app only ("UI: comment bar").
+  - *Bottom gap:* in the app, a text box at the bottom (DM composer, comment bar) sits 12 px above
+    the home indicator, not on the screen's edge. The chat or comment list above it gets shorter,
+    so nothing is covered. None while the keyboard is up (the box sits on the keyboard), above the
+    tab bar, or on phones without a home indicator.
+  - *Keyboard:* a downward swipe anywhere (not on the text box itself) closes it, like Messages.
   - *Page lock:* a page that is one fixed screen (a DM thread, a post's comments page) never scrolls
     as a page; the app holds it at the top natively. Their lists scroll inside.
   - *Considered:* a fully native comment bar (always robust, but loses Instagram's emoji row and
