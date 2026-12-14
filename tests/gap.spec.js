@@ -495,6 +495,44 @@ test('a comment box covered by the comment list is lifted on top; other text box
   expect(await page.evaluate(() => document.getElementById('list').style.zIndex)).toBe('');
 });
 
+// Report #13: the sheet's scroll area ends 96 px above the bottom of the column inside it, so the
+// "Add a comment" row at the column's bottom is cut off. Built like the report's layout.
+test('a comment box cut off below the sheet\'s scroll area is brought on screen', async ({ ig, page }) => {
+  await ig.open('/reels/');
+  await page.evaluate(() => {
+    const vh = innerHeight;
+    const dim = document.body.appendChild(document.createElement('div'));
+    dim.style.cssText = 'position:fixed;inset:0;z-index:100;overflow:hidden;background:rgba(0,0,0,.65)';
+    const sheet = dim.appendChild(document.createElement('div'));
+    sheet.id = 'sheet';
+    sheet.style.cssText = 'height:' + vh + 'px;overflow:hidden;background:#fff;transform:translateY(' + Math.round(vh * 0.22) + 'px)';
+    const wrap = sheet.appendChild(document.createElement('div'));
+    wrap.style.cssText = 'position:relative;display:flex;flex-direction:column;height:' + (Math.round(vh * 0.78) - 96) + 'px';
+    wrap.appendChild(document.createElement('div')).style.cssText = 'height:43px;flex:none';
+    const area = wrap.appendChild(document.createElement('div'));
+    area.id = 'area';
+    area.style.cssText = 'position:relative;overflow:auto;flex:1';
+    const col = area.appendChild(document.createElement('div'));
+    col.style.cssText = 'display:flex;flex-direction:column;overflow:hidden;height:' + (Math.round(vh * 0.78) - 43) + 'px';
+    col.appendChild(document.createElement('div')).style.cssText = 'flex:1;overflow:auto;background:#eee';
+    const sec = col.appendChild(document.createElement('section'));
+    sec.style.cssText = 'height:50px;flex:none;margin-bottom:17px';
+    const t = sec.appendChild(document.createElement('textarea'));
+    t.id = 'cbox';
+    t.setAttribute('aria-label', 'Add a comment…');
+    t.style.cssText = 'width:300px;height:18px';
+  });
+  const onTop = () => page.evaluate(() => {
+    const r = document.getElementById('cbox').getBoundingClientRect();
+    const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return t && t.id;
+  });
+  expect(await onTop()).toBe('sheet'); // precondition: cut off, its own ancestor is hit
+  await ig.runFor(1100);
+  expect(await onTop()).toBe('cbox');
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/comment box: its scroll area div grew by 96 px/);
+});
+
 // Owner 2026-12-12: the page scroll still showed in a DM thread while it loaded (page taller than
 // the screen for a moment). A DM thread's page never scrolls; other pages are untouched.
 test('DM thread: the page itself can never scroll, even while it is taller than the screen', async ({ ig, page }) => {
@@ -503,8 +541,10 @@ test('DM thread: the page itself can never scroll, even while it is taller than 
   await page.evaluate(() => { document.body.appendChild(document.createElement('div')).style.height = '2000px'; });
   await ig.runFor(1100);
   expect(await page.evaluate(() => document.documentElement.hasAttribute('data-fr-nopage'))).toBe(true);
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe('hidden'); // no finger scroll
-  await page.evaluate(() => window.scrollTo(0, 300)); // and any other page scroll is reset
+  // Not overflow:hidden (with it the header moved when the keyboard closed, owner 2026-12-14):
+  // any page scroll is reset instead.
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).not.toBe('hidden');
+  await page.evaluate(() => window.scrollTo(0, 300));
   await expect.poll(async () => { await ig.runFor(50); return page.evaluate(() => scrollY); }).toBe(0);
   await page.evaluate(() => history.pushState(null, '', '/someuser/'));
   await ig.runFor(1100);

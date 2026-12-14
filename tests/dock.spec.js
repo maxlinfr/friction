@@ -135,6 +135,19 @@ test('a text box under the dock (a reel\'s comment box) makes the dock step asid
   await expect.poll(() => css(page, '#tabbar', 'opacity')).toBe('1');
 });
 
+// Report #12: on the search screen the tab bar sat over the results list.
+test('the search screen has no tab bar; leaving it brings the bar back', async ({ ig, page }) => {
+  await ig.open('/explore/search/');
+  await page.evaluate(buildBars);
+  await page.evaluate(() => document.getElementById('clipsoverlay123').remove());
+  await ig.runFor(1100);
+  await expect.poll(() => css(page, '#tabbar', 'opacity')).toBe('0');
+  expect(await css(page, '#tabbar', 'pointerEvents')).toBe('none');
+  await page.evaluate(() => history.pushState(null, '', '/explore/'));
+  await ig.runFor(1100);
+  await expect.poll(() => css(page, '#tabbar', 'opacity')).toBe('1');
+});
+
 test('an "open the app" popup is dismissed with its own Not now button; other dialogs are left alone', async ({ ig, page }) => {
   await ig.open('/');
   await page.evaluate(() => {

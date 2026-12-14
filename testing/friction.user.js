@@ -384,9 +384,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // The "Use the app" bar above the tab bar (see hideAppBanner).
       '[data-fr-nagbar]{display:none !important}' +
       // A page that doesn't scroll itself (a DM chat, Reels) must not rubber-band as a whole (syncBounce).
-      'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}' +
-      // A DM thread's page never scrolls (its chat is a fixed layer that scrolls inside).
-      'html[data-fr-nopage],html[data-fr-nopage] body{overflow:hidden !important}';
+      'html[data-fr-still],html[data-fr-still] body{overscroll-behavior:none !important}';
+      // (A DM thread's page never scrolls, but not via overflow:hidden on html/body: with it, the
+      // header moved again when the keyboard closed (owner 2026-12-14). pinDmScroll resets any
+      // page scroll there instead.)
     (document.head || document.documentElement).appendChild(st);
     cssReady = true;
   }
@@ -501,7 +502,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       B + '[data-fr-tabbar] svg [fill]:not([fill="none"]){fill:#fff !important}' +
       B + '[data-fr-tabbar] svg [stroke]:not([stroke="none"]){stroke:#fff !important}' +
       D + '[data-fr-tabbar]{transition:opacity .2s ease}' +
-      'html[data-fr-dock][data-fr-dockoff] [data-fr-tabbar]{opacity:0 !important;pointer-events:none !important}';
+      // ... and on the search screen (report #12: the tab bar sat over the results list).
+      'html[data-fr-dock][data-fr-dockoff] [data-fr-tabbar],html[data-fr-dock][data-fr-nobar] [data-fr-tabbar]{opacity:0 !important;pointer-events:none !important}';
     (document.head || document.documentElement).appendChild(st);
     dockCss = true;
   }
@@ -543,6 +545,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       }
       root.setAttribute('data-fr-s', s);
       root.setAttribute('data-fr-bar', bar);
+      root.toggleAttribute('data-fr-nobar', /^\/explore\/search(\/|$)/.test(location.pathname));
       if (!EFFECTS.dock || !document.body) return;
       ensureDockCss();
       watchDock();
@@ -906,10 +909,39 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     } catch (_) {}
   }, true);
   try { if (window.visualViewport) visualViewport.addEventListener('resize', pinDmScroll); } catch (_) {}
+  // For the Log: how a DM page moves while the keyboard opens or closes (owner 2026-12-14: the
+  // header moves again when it closes). For 1.5 s after a text box gains or loses focus, one line
+  // per frame in which something changed: page scroll, visual viewport (top/height), the layout
+  // viewport's height, the full-height chat layer (top/height) and what is under the header spot.
+  let kbTrace = 0;
+  function traceDmKeyboard(why) {
+    if (!location.pathname.startsWith('/direct/') || typeof requestAnimationFrame !== 'function') return;
+    const id = ++kbTrace, until = now() + 1500;
+    let last = '', lines = 0;
+    const step = () => {
+      try {
+        if (id !== kbTrace) return;
+        const vv = window.visualViewport || {};
+        const c = document.querySelector('[data-fr-top="full"]');
+        const cr = c && c.getBoundingClientRect();
+        const h = document.elementFromPoint(innerWidth / 2, gapPx + 22);
+        const s = 'scrollY ' + Math.round(scrollY) + ' vv ' + Math.round(vv.offsetTop || 0) + '/' + Math.round(vv.height || 0) +
+          ' clientH ' + document.documentElement.clientHeight + ' chat ' + (cr ? Math.round(cr.top) + '/' + Math.round(cr.height) : 'none') +
+          ' header ' + (h ? describeShort(h) + '@' + Math.round(h.getBoundingClientRect().top) : 'none') +
+          (document.documentElement.hasAttribute('data-fr-kb') ? ' pinned' : '');
+        if (s !== last && lines < 30) { last = s; lines++; log('kb trace (' + why + '):', s); }
+        if (now() < until) requestAnimationFrame(step);
+      } catch (_) {}
+    };
+    requestAnimationFrame(step);
+  }
+  const isTextBox = (t) => t instanceof Element && t.matches('textarea,input,[contenteditable="true"],[role="textbox"]') && !t.closest('[data-fr-tune]');
+  document.addEventListener('focusout', (e) => { try { if (isTextBox(e.target)) traceDmKeyboard('close'); } catch (_) {} }, true);
   // For the Log: what the page sees when a text box is focused (keyboard opening) on a DM page.
   document.addEventListener('focusin', (e) => {
     try {
       if (!location.pathname.startsWith('/direct/') || !(e.target instanceof Element) || e.target.closest('[data-fr-tune]')) return;
+      if (isTextBox(e.target)) traceDmKeyboard('open');
       setTimeout(() => {
         try {
           const vv = window.visualViewport || {};
@@ -982,8 +1014,10 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= innerHeight) continue;
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (!top || top === e || e.contains(top)) continue;
-      if (top.contains(e)) { // its own ancestor is what's hit there: hidden some other way (see Report)
-        if (!liftAncLogged) { liftAncLogged = true; log('comment box: its ancestor', describeShort(top), 'is on top at its centre, not lifted'); }
+      if (top.contains(e)) { // its own ancestor is what's hit there: the box is cut off (fitCommentBox)
+        if (e.__frFit) continue;
+        if (fitCommentBox(e, r)) e.__frFit = true; // else tried again next time (the sheet may still be sliding in)
+        else if (!liftAncLogged) { liftAncLogged = true; log('comment box: its ancestor', describeShort(top), 'is on top at its centre, not fixed'); }
         continue;
       }
       // The ancestor of the box whose parent also holds the covering element: lift that branch.
@@ -996,6 +1030,52 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       const now2 = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       log('comment box lifted above', describeShort(top), '->', now2 === e || (now2 && e.contains(now2)) ? 'now on top' : 'still covered by ' + describeShort(now2));
     }
+  }
+  // Report #13: in the Reels comments sheet the scroll area (a box with overflow) ends 96 px (the
+  // top + bottom safe areas) above the bottom of the column inside it, and the "Add a comment" row
+  // sits at that column's bottom: laid out, but cut off. First the scroll area grows down to the
+  // column's bottom (never past the screen); if the box is still not on top, the column shrinks
+  // into the scroll area instead. Anything that doesn't bring the box on top is undone.
+  function fitCommentBox(e, r0) {
+    const hitsBox = () => {
+      const r = e.getBoundingClientRect();
+      const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!t && (t === e || e.contains(t));
+    };
+    let clip = null;
+    for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) {
+      if (getComputedStyle(n).overflowY === 'visible') continue;
+      if (n.getBoundingClientRect().bottom < r0.bottom - 1) { clip = n; break; }
+    }
+    if (!clip) return false;
+    const cb = clip.getBoundingClientRect();
+    const tall = []; // between the box and the scroll area: starts inside it, ends below it
+    for (let n = e.parentElement; n && n !== clip; n = n.parentElement) {
+      const b = n.getBoundingClientRect();
+      if (b.top < cb.bottom && b.bottom > cb.bottom + 1) tall.push(n);
+    }
+    if (!tall.length) return false;
+    const PROPS = ['height', 'max-height', 'min-height', 'box-sizing', 'flex'];
+    const save = (n) => PROPS.map((p) => [p, n.style.getPropertyValue(p), n.style.getPropertyPriority(p)]);
+    const undo = (n, s) => { for (const [p, v, pr] of s) { if (v) n.style.setProperty(p, v, pr); else n.style.removeProperty(p); } };
+    const want = Math.min(innerHeight, tall[tall.length - 1].getBoundingClientRect().bottom);
+    if (want > cb.bottom + 1) { // grow the scroll area
+      const s = save(clip);
+      clip.style.setProperty('box-sizing', 'border-box', 'important');
+      clip.style.setProperty('height', Math.round(cb.height + want - cb.bottom) + 'px', 'important');
+      clip.style.setProperty('max-height', 'none', 'important');
+      clip.style.setProperty('flex', '0 0 auto', 'important'); // a flex item's height comes from flex, not height
+      if (hitsBox()) { log('comment box: its scroll area', describeShort(clip), 'grew by', Math.round(want - cb.bottom), 'px, the box is on screen'); return true; }
+      undo(clip, s);
+    }
+    const saved = tall.map((n) => [n, save(n)]); // shrink the column into the scroll area
+    for (const n of tall) {
+      n.style.setProperty('max-height', Math.max(0, Math.round(cb.bottom - n.getBoundingClientRect().top)) + 'px', 'important');
+      n.style.setProperty('min-height', '0', 'important');
+    }
+    if (hitsBox()) { log('comment box: its column', describeShort(tall[tall.length - 1]), 'fitted into the scroll area, the box is on screen'); return true; }
+    for (const [n, s] of saved) undo(n, s);
+    return false;
   }
   const describeShort = (n) => {
     if (!(n instanceof Element)) return String(n);
