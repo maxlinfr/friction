@@ -151,16 +151,25 @@ test('DM thread in the app: the composer sits above the home indicator and the c
   await ig.runFor(1100);
   const vh = await page.evaluate(() => innerHeight);
   const comp = await rect(page, 'composer');
-  expect(comp.bottom).toBe(vh - 46); // 34 px home indicator + 12
+  expect(comp.bottom).toBe(vh - 23); // half of the first try (46), owner 2026-12-14
   expect(comp.height).toBe(78);
   expect((await rect(page, 'msgs')).bottom).toBe(comp.top); // the newest message ends above the composer
   expect((await rect(page, 'chat')).bottom).toBe(vh); // the layer itself is not resized
-  await page.evaluate(() => window.__friction.setKeyboard(true, 300));
+  await page.evaluate(() => {
+    const t = document.getElementById('composer').appendChild(document.createElement('textarea'));
+    t.id = 'msg';
+    t.focus();
+    window.__friction.setKeyboard(true, 300);
+  });
   await ig.runFor(100);
   expect((await rect(page, 'composer')).bottom).toBe(vh); // on the keyboard
+  // Closing (a swipe blurs the box): the gap is back at once, before the app says "down"
+  // (waiting made the composer drop to the edge and jump back up).
+  await page.evaluate(() => document.getElementById('msg').blur());
+  expect((await rect(page, 'composer')).bottom).toBe(vh - 23);
   await page.evaluate(() => window.__friction.setKeyboard(false, 0));
   await ig.runFor(100);
-  expect((await rect(page, 'composer')).bottom).toBe(vh - 46);
+  expect((await rect(page, 'composer')).bottom).toBe(vh - 23);
 });
 
 test('Reels: nothing moves and there is no strip', async ({ ig, page }) => {

@@ -836,6 +836,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   window.__friction.setKeyboard = (up, height) => {
     try {
       up = !!up;
+      kbLeaving = false;
+      clearTimeout(kbLeaveTimer);
       if (up === kbUp) return;
       kbUp = up;
       log('keyboard (from the app):', up ? 'up, ' + Math.round(Number(height) || 0) + ' pt' : 'down');
@@ -846,18 +848,36 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   };
   const isTextBox = (t) => t instanceof Element && t.matches('textarea,input,[contenteditable="true"],[role="textbox"]') &&
     !t.closest('[data-fr-tune]');
+  // The keyboard is on its way down from the moment the text box lets go of focus (a swipe, Send,
+  // a tap elsewhere): the bottom gap comes back right then, not when the app's message arrives.
+  // Waiting let the composer drop to the screen's edge and jump back up (owner 2026-12-14). If the
+  // keyboard stays up after all, the app never says "down" and this lapses after KB_LEAVE ms.
+  const KB_LEAVE = 1000;
+  let kbLeaving = false, kbLeaveTimer = 0;
+  document.addEventListener('focusout', (e) => {
+    try {
+      if (!kbUp || !isTextBox(e.target) || isTextBox(e.relatedTarget)) return;
+      kbLeaving = true;
+      clearTimeout(kbLeaveTimer);
+      kbLeaveTimer = setTimeout(() => {
+        try { kbLeaving = false; syncBottomGap(); syncCommentBar(); } catch (_) {}
+      }, KB_LEAVE);
+      syncBottomGap();
+      syncCommentBar();
+    } catch (_) {}
+  }, true);
 
   // Bottom gap (owner 2026-12-14): edge to edge, a text box at the bottom (a DM composer, the
-  // comment bar) hugged the screen's bottom edge. In the app it sits BOTTOM_GAP px above the home
-  // indicator instead (on the owner's phone 34 + 12 = 46 px, about where the screenshots' grey pill
-  // is). Never by drawing over the page: the DM layer gets a bottom border inside its own box and
-  // the comment bar's column a bottom padding, so the chat / comment list above gets shorter and
-  // the newest message stays in view. None while the keyboard is up (the box sits on the keyboard)
-  // or on a phone without a home indicator. --fr-sab can be set inline on <html> (tests).
-  const BOTTOM_GAP = 12;
+  // comment bar) hugged the screen's bottom edge. In the app its bottom sits BOTTOM_GAP px above the
+  // screen's bottom instead, on phones with a home indicator (46 px was too high in DMs; the owner
+  // asked for half). Never by drawing over the page: the DM layer gets a bottom border inside its
+  // own box and the comment bar's column room below the bar (see fitBar), so the chat / comment
+  // list above gets shorter and the newest message stays in view. None while the keyboard is up
+  // (the box sits on the keyboard). --fr-sab can be set inline on <html> (tests).
+  const BOTTOM_GAP = 23;
   let sabProbe = null, botGap = -1;
   function bottomGap() {
-    if (kbUp || !hasApp() || !document.body) return 0;
+    if ((kbUp && !kbLeaving) || !hasApp() || !document.body) return 0;
     if (!sabProbe || !sabProbe.isConnected) {
       sabProbe = sabProbe || document.createElement('div');
       sabProbe.setAttribute('aria-hidden', 'true');
@@ -866,7 +886,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       document.body.appendChild(sabProbe);
     }
     const sab = parseFloat(getComputedStyle(sabProbe).height) || 0;
-    return sab > 0 ? Math.round(sab + BOTTOM_GAP) : 0;
+    return sab > 0 ? BOTTOM_GAP : 0;
   }
   function syncBottomGap() {
     try {
@@ -876,7 +896,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       if (g !== botGap) {
         botGap = g;
         root.style.setProperty('--fr-botgap', g + 'px');
-        log('bottom gap:', g ? g + ' px' : 'none', kbUp ? '(keyboard up)' : '');
+        log('bottom gap:', g ? g + ' px' : 'none', kbLeaving ? '(keyboard going down)' : kbUp ? '(keyboard up)' : '');
       }
       root.toggleAttribute('data-fr-dmgap', g > 0 && !!EFFECTS.gap && location.pathname.startsWith('/direct/t/'));
     } catch (_) {}
@@ -995,16 +1015,43 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     const c = cbar;
     if (!c) return;
     const col = c.chain[0]; // the column holding the list and the bar
-    padBar(c, tabBarShows() ? 0 : bottomGap()); // first: the column may grow
     let line, how;
     if (c.frame && getComputedStyle(c.frame).position !== 'fixed') {
-      // A sheet that slides in (the Reels comments sheet). Instagram sizes the sheet to its
-      // contents, so nothing here is measured against the screen: sizing it while it slid in made
-      // it open only part way (report #17). Instagram's own column is right; only the boxes around
-      // it that clip it (they end 96 px short, report #13) are made to end where it ends. Measured
-      // inside the sheet, so it doesn't matter where the sheet is.
+      // A sheet that slides in (the Reels comments sheet). Instagram lays it out for Safari's
+      // bottom toolbar: its column ends 96 px above the screen's bottom (report #18, 402x874: sheet
+      // at 95, column ends at 778), and the boxes around it that clip it end there too (report
+      // #13). Sizing it against the screen while it slid in made it open only part way (#17), so:
+      // only once the sheet has stopped moving and is open (top in the upper half), the column
+      // grows by the distance from its end to the bottom line (screen bottom less the bottom gap),
+      // never past the sheet's own bottom. That amount then stays fixed, so the bar moves with the
+      // sheet when it is dragged. If growing it moved the sheet up instead (a sheet sized to its
+      // contents), it is undone for this sheet. The clipping boxes end where the column ends.
+      clearPad(col);
       clearFit(col);
-      line = col.getBoundingClientRect().bottom;
+      const nat = col.getBoundingClientRect(); // Instagram's own column
+      const fr = c.frame.getBoundingClientRect();
+      const vh = document.documentElement.clientHeight || innerHeight;
+      const still = c.frTop !== undefined && Math.abs(fr.top - c.frTop) < 1;
+      c.frTop = fr.top;
+      if (still && c.tried) {
+        if (c.tried.by > 10 && fr.top < c.tried.top - c.tried.by / 2) {
+          c.noGrow = true;
+          c.grow = 0;
+          log('comment sheet: growing its column moved the sheet up instead; left as Instagram made it');
+        }
+        c.tried = null;
+      } else if (still && !c.noGrow && fr.top < vh / 2) {
+        const room = Math.max(0, nat.bottom - c.bar.getBoundingClientRect().bottom); // the bar's own space below it
+        const target = vh - Math.max(0, bottomGap() - room);
+        const want = Math.round(Math.max(0, Math.min(target - nat.bottom, fr.bottom - nat.bottom)));
+        if (Math.abs(want - (c.grow || 0)) > 2) {
+          c.tried = { top: fr.top, by: want - (c.grow || 0) };
+          c.grow = want;
+          log('comment sheet: column', want ? 'grown ' + want + ' px, to ' + Math.round(target) : 'as Instagram made it');
+        }
+      }
+      if (c.grow) setFit(col, nat.height + c.grow);
+      line = nat.bottom + (c.grow || 0);
       how = '(its column)';
       for (const n of c.chain.slice(1)) {
         if (getComputedStyle(n).overflowY === 'visible') clearFit(n);
@@ -1015,6 +1062,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // layout viewport (the app resizes it above the keyboard). Boxes scroll with the page, so
       // they're measured from the page's top.
       const bar = tabBarShows();
+      padBar(c, bar ? 0 : bottomGap());
       line = bar ? tabBar.getBoundingClientRect().top : (document.documentElement.clientHeight || innerHeight);
       how = bar ? '(tab bar)' : kbUp ? '(keyboard)' : '(screen bottom)';
       const scroll = scrollY || 0;

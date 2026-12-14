@@ -99,6 +99,65 @@ test('comments page (report #14): ends above the tab bar, the list fills the res
   expect(await rect(page, 'cbar')).toEqual({ top: vh - 70 - 17 - 50, bottom: vh - 70 - 17 });
 });
 
+// The Reels sheet as on the phone (report #18, 402x874): vh tall, at translateY(95), laid out for
+// Safari's toolbar, so its column (and the bar) end 96 px above the screen's bottom.
+// followsContent: a sheet that moves up as its contents grow (the case #17 guards against).
+function buildSheet18(addBar, followsContent) {
+  const vh = innerHeight;
+  const dim = document.body.appendChild(document.createElement('div'));
+  dim.style.cssText = 'position:fixed;inset:0;z-index:100;overflow:hidden;background:rgba(0,0,0,.65)';
+  const sheet = dim.appendChild(document.createElement('div'));
+  sheet.id = 'sheet';
+  sheet.style.cssText = 'height:' + vh + 'px;overflow:hidden;background:#fff;transform:translateY(95px)';
+  const wrap = sheet.appendChild(document.createElement('div'));
+  wrap.style.cssText = 'display:flex;flex-direction:column;height:' + (vh - 96 - 95) + 'px';
+  wrap.appendChild(document.createElement('div')).style.cssText = 'height:71px;flex:none';
+  const area = wrap.appendChild(document.createElement('div'));
+  area.style.cssText = 'position:relative;overflow:auto;flex:1';
+  const col = area.appendChild(document.createElement('div'));
+  col.id = 'col';
+  const natural = vh - 96 - 95 - 71;
+  col.style.cssText = 'display:flex;flex-direction:column;overflow:hidden;height:' + natural + 'px';
+  col.appendChild(document.createElement('div')).style.cssText = 'flex:1;overflow:auto;background:#eee';
+  new Function('return ' + addBar)()(col);
+  document.getElementById('cbar').style.marginBottom = '0px'; // on the phone the bar ends with its column
+  if (followsContent) {
+    new MutationObserver(() => {
+      sheet.style.transform = 'translateY(' + (95 - (col.getBoundingClientRect().height - natural)) + 'px)';
+    }).observe(col, { attributes: true, attributeFilter: ['style', 'data-fr-fit'] });
+  }
+}
+
+test('Reels sheet laid out for Safari (report #18): once open, the column grows so the bar ends 23 px above the screen bottom', async ({ ig, page }) => {
+  await ig.open('/reels/', { webkit: true });
+  await page.evaluate(([addBar, build]) => {
+    document.documentElement.style.setProperty('--fr-sab', '34px');
+    new Function('return ' + build)()(addBar, false);
+  }, [addBar.toString(), buildSheet18.toString()]);
+  await ig.runFor(2100); // found, then seen standing still
+  const vh = await page.evaluate(() => innerHeight);
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 23 - 50, bottom: vh - 23 });
+  expect(await onTop(page)).toBe('cbox');
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/comment sheet: column grown 73 px/);
+  // Dragged down 100 px: the bar goes along (the growth is fixed, not re-measured while it moves).
+  await page.evaluate(() => { document.getElementById('sheet').style.transform = 'translateY(195px)'; });
+  await ig.runFor(300);
+  expect((await rect(page, 'cbar')).bottom).toBe(vh - 23 + 100);
+});
+
+test('a sheet that moves up when its column grows: the growth is undone (it must open fully, #17)', async ({ ig, page }) => {
+  await ig.open('/reels/', { webkit: true });
+  await page.evaluate(([addBar, build]) => {
+    document.documentElement.style.setProperty('--fr-sab', '34px');
+    new Function('return ' + build)()(addBar, true);
+  }, [addBar.toString(), buildSheet18.toString()]);
+  await ig.runFor(4100);
+  const vh = await page.evaluate(() => innerHeight);
+  expect((await page.evaluate(() => window.__friction.logs())).join('\n')).toMatch(/moved the sheet up instead/);
+  expect((await rect(page, 'sheet')).top).toBe(95);
+  expect((await rect(page, 'cbar')).bottom).toBe(vh - 96); // as Instagram made it
+});
+
 test('outside the app (no message handler) the comment bar is left alone', async ({ ig, page }) => {
   await ig.open('/p/Abc123/comments/');
   await page.evaluate((addBar) => {
@@ -110,7 +169,7 @@ test('outside the app (no message handler) the comment bar is left alone', async
   expect(await page.evaluate(() => document.querySelector('[data-fr-fit]'))).toBe(null);
 });
 
-test('bottom gap: on a phone with a home indicator the comment bar sits 46 px up, the list gets shorter', async ({ ig, page }) => {
+test('bottom gap: on a phone with a home indicator the comment bar sits 23 px up, the list gets shorter', async ({ ig, page }) => {
   await ig.open('/p/Abc123/comments/', { webkit: true });
   await page.evaluate((addBar) => {
     document.documentElement.style.setProperty('--fr-sab', '34px');
@@ -124,8 +183,8 @@ test('bottom gap: on a phone with a home indicator the comment bar sits 46 px up
   }, addBar.toString());
   await ig.runFor(1600);
   const vh = await page.evaluate(() => innerHeight);
-  expect(await rect(page, 'cbar')).toEqual({ top: vh - 46 - 50, bottom: vh - 46 }); // its own 17 px margin is part of the 46
-  expect((await rect(page, 'list')).bottom).toBe(vh - 46 - 50);
+  expect(await rect(page, 'cbar')).toEqual({ top: vh - 23 - 50, bottom: vh - 23 }); // its own 17 px margin is part of the 23
+  expect((await rect(page, 'list')).bottom).toBe(vh - 23 - 50);
   await page.evaluate(() => window.__friction.setKeyboard(true, 300)); // on the keyboard: its own margin only
   await ig.runFor(300);
   expect(await rect(page, 'cbar')).toEqual({ top: vh - 17 - 50, bottom: vh - 17 });
