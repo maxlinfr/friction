@@ -60,10 +60,11 @@ principle 4's "grows with time on the surface".
 - **App chrome, not page tweaks** (owner 2026-12-14). Parts that belong to the app are handled like
   app chrome instead of patched one Instagram layout at a time:
   - *Comment bar:* Instagram's own "Add a comment" bar (emoji row, @-suggestions, Reply, Post all
-    still Instagram's) is pinned to the bottom of the screen: above the tab bar, above the keyboard
-    when it is up, else above the home indicator. It never scrolls away, and the list keeps room for
-    it. In the Reels sheet it moves with the sheet when dragged. Only styled, never moved in the DOM.
-    In the app only ("UI: comment bar" in the tuning panel).
+    still Instagram's) always ends at the bottom line: above the tab bar, above the keyboard when it
+    is up, else the screen bottom. The boxes around it are sized to end there, so it can't be cut
+    off or scroll away, and the list fills the rest. Not position:fixed (inside Instagram's sheet a
+    fixed bar wasn't painted on the phone, report #15). In the Reels sheet it moves with the sheet
+    when dragged. Only styled, never moved in the DOM. In the app only ("UI: comment bar").
   - *Page lock:* a page that is one fixed screen (a DM thread, a post's comments page) never scrolls
     as a page; the app holds it at the top natively. Their lists scroll inside.
   - *Considered:* a fully native comment bar (always robust, but loses Instagram's emoji row and
