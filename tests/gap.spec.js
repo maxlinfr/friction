@@ -455,6 +455,28 @@ test('a small control Instagram placed inside the inset (a close button) moves b
   expect(await page.evaluate(() => document.elementFromPoint(28, 33 + 62 + 12).id)).toBe('closex');
 });
 
+// Report #28 (2026-12-18): the activity bubble under the heart is placed by Instagram from the
+// header it measures (already moved down: top = the inset) and animates in from above. Caught
+// while still drawn inside the inset, it was moved down a second time, over the stories.
+test('a popup Instagram placed from the moved header is not moved again, even caught mid-animation', async ({ ig, page }) => {
+  await ig.open('/');
+  await build(page, 'feed');
+  await setSat(page, SAT);
+  await ig.runFor(1100);
+  await page.evaluate((sat) => {
+    const b = document.createElement('div');
+    b.id = 'bubble';
+    // Its own top is the inset (from the header's rect); drawn 30 px higher while it slides in.
+    b.style.cssText = 'position:fixed;left:320px;top:' + sat + 'px;width:51px;height:47px;background:#f00;z-index:1;transform:translateY(-30px)';
+    document.body.appendChild(b);
+  }, SAT);
+  await ig.runFor(100);
+  await page.evaluate(() => { document.getElementById('bubble').style.transform = 'none'; });
+  await ig.runFor(1100);
+  expect(await page.evaluate(() => document.getElementById('bubble').getAttribute('data-fr-top'))).toBe(null);
+  expect((await rect(page, 'bubble')).top).toBe(SAT);
+});
+
 // Issue #24 (2026-12-14): on Reels (no gap) the Share panel, a white fixed layer over the whole
 // screen holding a dialog, had its close X under the Dynamic Island. It gets the inset inside its
 // own box; the reel and the see-through dimming behind it are left alone.

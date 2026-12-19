@@ -756,7 +756,12 @@
               n.style.zIndex === '2147483646' || n.closest('[data-fr-tune],[data-fr-tapui]')) break;
             const r = n.getBoundingClientRect();
             if (r.top <= 1 || r.top >= gapPx || r.height <= 0 || r.height > 150 || r.width >= innerWidth * 0.9) break;
-            if (!/^-?[\d.]+px$/.test(cs.top) || inContainer(n)) break;
+            // Its own top must be inside the inset too, not just where it is drawn this frame.
+            // Report #28: the activity bubble under the heart, placed by Instagram from the
+            // already-moved header (top 59.62 = the inset), was caught while animating in and
+            // moved down a second time, over the stories.
+            const t0 = parseFloat(cs.top);
+            if (!/^-?[\d.]+px$/.test(cs.top) || t0 <= 1 || t0 >= gapPx - 1 || inContainer(n)) break;
             n.style.setProperty('--fr-top0', cs.top);
             n.setAttribute('data-fr-top', 'nudge');
             gapTagged.add(n);
