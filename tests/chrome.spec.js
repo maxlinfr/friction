@@ -302,3 +302,45 @@ test('page lock: on for DM threads and comments pages, off elsewhere (message to
   }
   expect((await ig.posted('page'))[0]).toEqual({ type: 'page', lock: true });
 });
+
+// Report #27 (2026-12-15): back from a post's comments (a locked page) the feed started over: the
+// app still held the page at the top when Instagram restored the scroll position.
+const logs = async (page) => (await page.evaluate(() => window.__friction.logs())).join('\n');
+async function feedThenComments(ig, page) {
+  await ig.open('/', { webkit: true });
+  await page.evaluate(() => {
+    const d = document.body.appendChild(document.createElement('div'));
+    d.style.height = '6000px';
+    scrollTo(0, 3000);
+  });
+  await ig.runFor(200);
+  await page.evaluate(() => { history.pushState({}, '', '/p/Abc123/comments/'); scrollTo(0, 0); });
+  await ig.runFor(300);
+  expect(await logs(page)).toMatch(/page lock on/);
+}
+test('back from a post\'s comments to the feed: the feed\'s scroll position is put back (report #27)', async ({ ig, page }) => {
+  await feedThenComments(ig, page);
+  // Back: the app's lock (not yet released) undoes Instagram's restore, the page is at the top.
+  await page.evaluate(() => { history.pushState({}, '', '/'); scrollTo(0, 0); });
+  await ig.runFor(500);
+  expect(await page.evaluate(() => Math.round(scrollY))).toBe(3000);
+  expect(await logs(page)).toMatch(/page: back on \/, scroll position put back to 3000 \(it was 0\)/);
+});
+test('from a post\'s comments to another page: no scroll position is put back', async ({ ig, page }) => {
+  await feedThenComments(ig, page);
+  await page.evaluate(() => { history.pushState({}, '', '/explore/'); scrollTo(0, 0); });
+  await ig.runFor(500);
+  expect(await page.evaluate(() => Math.round(scrollY))).toBe(0);
+});
+test('back to the feed with a finger already down: the scroll position is left to the user', async ({ ig, page }) => {
+  await feedThenComments(ig, page);
+  await page.evaluate(() => {
+    history.pushState({}, '', '/');
+    scrollTo(0, 0);
+    const e = new Event('touchstart', { bubbles: true }); // desktop WebKit has no Touch constructor
+    Object.defineProperty(e, 'touches', { value: [{ clientX: 100, clientY: 400 }] });
+    document.body.dispatchEvent(e);
+  });
+  await ig.runFor(500);
+  expect(await page.evaluate(() => Math.round(scrollY))).toBe(0);
+});

@@ -1056,14 +1056,61 @@
   // scrolled the page 37 px, the reset overshot, Log 2026-12-14).
   const LOCK_PAGE = /^\/(direct\/t\/|(p|reel)\/[^/]+\/comments\/?$)/;
   let pageLocked = false; // the app starts unlocked (and unlocks on every page load)
+  // Scroll positions per page, to put back after a locked page (scrollBackTo).
+  const SCROLL_BACK_MIN = 100, SCROLL_BACK_WAIT = 120, SCROLL_BACK_MS = 1500;
+  const scrollMem = new Map();
+  let pathNow = location.pathname, pathPrev = null, lockFrom = null, scrollBack = null;
   function syncPageLock() {
     // Also while a comments sheet is open (Reels): the page scrolled 45-373 px under it when the
     // keyboard opened and bounced back when it closed, moving the whole sheet (#19, #20).
     const lock = !!EFFECTS.noBounce && (LOCK_PAGE.test(location.pathname) || !!(cbar && cbar.sheet));
+    const p = location.pathname;
+    if (p !== pathNow) { pathPrev = pathNow; pathNow = p; }
     if (lock === pageLocked) return;
     pageLocked = lock;
     post({ type: 'page', lock });
     log('page lock', lock ? 'on (the page itself never scrolls)' : 'off');
+    try {
+      if (lock) lockFrom = LOCK_PAGE.test(p) ? pathPrev : null;
+      else {
+        const y = lockFrom && p === lockFrom ? scrollMem.get(p) : 0;
+        lockFrom = null;
+        if (y > SCROLL_BACK_MIN) scrollBackTo(p, y);
+      }
+    } catch (_) {}
+  }
+  // Back from a locked page (report #27: a post's comments, opened from the feed): Instagram
+  // restores the feed's scroll position as it draws it, but the app still holds the page at the
+  // top until our "unlocked" message arrives, so the restore was undone and the feed started over.
+  // Each page's scroll position is remembered (never while locked); on the way back to the page
+  // the locked one was opened from, it is put back if it isn't there SCROLL_BACK_WAIT ms later
+  // (Instagram's own restore wins if it worked), retried each frame until SCROLL_BACK_MS, as long
+  // as no finger is down.
+  addEventListener('scroll', () => {
+    try {
+      const p = location.pathname;
+      if (!pageLocked && !scrollBack && !LOCK_PAGE.test(p)) scrollMem.set(p, scrollY);
+    } catch (_) {}
+  }, { passive: true });
+  function scrollBackTo(p, y) {
+    const sb = scrollBack = { p, y, at: now(), put: 0, from: Math.round(scrollY) };
+    const step = () => {
+      try {
+        if (scrollBack !== sb) return;
+        const t = now() - sb.at;
+        const end = (why) => { scrollBack = null; if (why) log('page: back on', p + ',', why); };
+        if (location.pathname !== p) return end('left again before the scroll position was put back');
+        if (fingers > 0) return end(sb.put ? '' : 'a finger is down, scroll position left to the user');
+        if (t > SCROLL_BACK_MS) return end(sb.put ? 'scroll position ' + Math.round(scrollY) + ' (wanted ' + Math.round(y) + ')' : 'the page never got tall enough to put the scroll position back');
+        if (t >= SCROLL_BACK_WAIT) {
+          if (Math.abs(scrollY - y) <= 40) return end(sb.put ? 'scroll position put back to ' + Math.round(y) + ' (it was ' + sb.from + ')' : '');
+          const root = document.scrollingElement || document.documentElement;
+          if (root.scrollHeight - innerHeight >= y - 10) { scrollTo(0, y); sb.put++; }
+        }
+        requestAnimationFrame(step);
+      } catch (_) { scrollBack = null; }
+    };
+    requestAnimationFrame(step);
   }
 
   // Comment bar: Instagram's own "Add a comment" bar (with its emoji row, @-suggestions, Reply and
