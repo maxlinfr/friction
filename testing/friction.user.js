@@ -1254,6 +1254,16 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   for (const t of ['touchend', 'touchcancel']) {
     addEventListener(t, (e) => { try { fingers = e.touches ? e.touches.length : 0; if (!fingers) kickSheet(); } catch (_) {} }, { capture: true, passive: true });
   }
+  // How far our move has the sheet down right now: the computed translate, which mid-ease is the
+  // eased value, not the target. Subtracting the target instead (CI 2026-12-19) read Instagram's
+  // place wrong while our move was still easing in, and the sheet was pushed to the limit.
+  // (Also while it eases back after the move is cleared.)
+  function dropNow(f) {
+    const t = getComputedStyle(f).translate;
+    if (!t || t === 'none') return 0;
+    const parts = t.trim().split(/\s+/);
+    return parts.length > 1 ? parseFloat(parts[1]) || 0 : 0;
+  }
   const clearDrop = (f) => { if (f.hasAttribute('data-fr-drop')) { f.removeAttribute('data-fr-drop'); f.style.removeProperty('--fr-drop'); } };
   function placeSheet(c, restTop) {
     const fr = c.frame.getBoundingClientRect(), col = c.chain[0].getBoundingClientRect();
@@ -1284,7 +1294,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     const step = () => {
       try {
         if (cbar !== c || !c.frame.isConnected) { c.loop = false; return; } // let go
-        const top = c.frame.getBoundingClientRect().top - (c.drop || 0); // where Instagram has it
+        const top = c.frame.getBoundingClientRect().top - dropNow(c.frame); // where Instagram has it
         still = last !== null && Math.abs(top - last) < 0.5 ? still + 1 : 0;
         last = top;
         const vh = document.documentElement.clientHeight || innerHeight;
@@ -1311,7 +1321,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
   function checkSheet() {
     const c = cbar;
     if (!c || !c.sheet || c.loop || !c.placedAt) return;
-    if (Math.abs(c.frame.getBoundingClientRect().top - (c.drop || 0) - c.placedAt.top) >= 1) watchSheet(c);
+    if (Math.abs(c.frame.getBoundingClientRect().top - dropNow(c.frame) - c.placedAt.top) >= 1) watchSheet(c);
   }
 
   function fitBar() {

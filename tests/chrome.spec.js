@@ -3,10 +3,17 @@
 // sheet, a transformed layer; #14: a post's comments page).
 import { test, expect } from './helpers.js';
 
-const rect = (page, id) => page.evaluate((id) => {
+// CSS transitions (the sheet's 0.25 s ease) run on real time, not the tests' fake clock: a
+// measurement right after ig.runFor() can land mid-ease on a fast machine (CI 2026-12-19). So
+// running transitions are waited out first (transitions always end; animations may loop).
+const transitionsDone = () => Promise.all(document.getAnimations()
+  .filter((a) => typeof CSSTransition === 'function' && a instanceof CSSTransition)
+  .map((a) => a.finished.catch(() => {})));
+const rect = (page, id) => page.evaluate(async ([id, done]) => {
+  await new Function('return ' + done)()();
   const r = document.getElementById(id).getBoundingClientRect();
   return { top: Math.round(r.top), bottom: Math.round(r.bottom) };
-}, id);
+}, [id, transitionsDone.toString()]);
 const onTop = (page) => page.evaluate(() => {
   const r = document.getElementById('cbox').getBoundingClientRect();
   const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -216,6 +223,18 @@ test('the next comments sheet is in place from its first frame (where Instagram 
 
 // Device review 2026-12-14: the remembered place is in CSS px, which change with the UI scale, so
 // it is stored with the scale and screen height it was measured at, and only used with those.
+// CI 2026-12-19: on a fast machine the watcher saw the sheet mid-ease (our own move easing in),
+// took that for Instagram moving it, and pushed it further each time, up to the limit. A slow ease
+// makes that happen here too: where Instagram has the sheet is read net of the eased value.
+test('our own move still easing in is not mistaken for Instagram moving the sheet', async ({ ig, page }) => {
+  await ig.open('/reels/', { webkit: true });
+  await page.addStyleTag({ content: '[data-fr-sheet]{transition-duration:5s !important}' });
+  await sheet18(page);
+  await ig.runFor(1300);
+  expect(await page.evaluate(() => document.getElementById('sheet').style.getPropertyValue('--fr-drop'))).toBe('73px');
+  expect(await page.evaluate(() => localStorage.getItem('__fr_sheetrest'))).toMatch(/^95@/);
+});
+
 test('the remembered sheet place is stored with the UI scale and screen height it was measured at', async ({ ig, page }) => {
   await ig.open('/reels/', { webkit: true });
   await sheet18(page);
