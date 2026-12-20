@@ -5,18 +5,18 @@ Instagram that gets quietly worse the longer you doomscroll: no popups, no block
 The app is a full-screen instagram.com with a script (`Friction/Resources/friction.js`) injected into every page.
 Friction only applies on **Reels, Explore and the home feed**. DMs, profiles and posting are never touched.
 
-| Mechanic | What the user feels | Fresh session → 30 min in |
+Everything follows one **reel allowance**: 100 % = 50 reels (about 10 min of Reels). The first 15 reels are free, then friction rises on a parabola to its maximum at 100 %. A long reel counts once per 12 s, a feed post as half a reel; 10 reels come back per hour the app is closed. DMs, profiles and posting never count. Details: DESIGN.md.
+
+| Mechanic | What the user feels | First 15 reels → 100 % |
 |---|---|---|
-| Loading screen (Reels) | frozen first frame, tinted layer + spinner, buttons still visible | ~1.2 s (0.7 s min) → ~3 s |
-| Mid-video buffering (Reels) | frame freezes with spinner, then continues | ~1 s every ~29 s → ~2.5 s every ~8 s |
-| Slow "load more" | feed runs out for a beat, like bad wifi | ~1 s → ~2.5 s |
-| Colour drain | saturation creeps down after 5 min, floor 55% | 100% → 70% |
-| Sticky swipes | some swipes spring back on Reels after 3 min (not yet seen on a phone) | 0% → 14% |
+| Loading screen (Reels) | frozen first frame, tinted layer + spinner, buttons still visible | none → ~3.5 s |
+| Mid-video buffering (Reels) | frame freezes with spinner, then continues | none → ~2 s every ~8 s |
+| Slow "load more" | feed runs out for a beat, like bad wifi | none → ~2.5 s |
+| Colour drain | saturation creeps down | 100% → 75% |
+| Sticky swipes | some swipes spring back on Reels (not yet seen on a phone) | 0% → 15% |
 | Heavy scrolling (off by default) | feed flicks stop sooner | iOS normal → a little heavier |
 
-All delays are `base × intensity × (1 + αt) × ε`, with ε lognormal (mean 1), so it never feels mechanical.
-The session clock resets after 10 minutes away.
-**Pressure mode** (new, off by default, switch in the tuning panel): friction follows the reels and posts you have seen instead of minutes, doubling every 30 reels, and wears off by 60 an hour while the app is closed (DESIGN.md, friction redesign).
+Each delay is `value at 100 % × intensity × strength × ε`, with ε lognormal (mean 1), so it never feels mechanical.
 Video friction is on Reels only; the feed keeps the slow "load more". Intensity (Off / Light / Normal / Strong) lives in **iOS Settings → Friction**.
 
 ## Status & roadmap

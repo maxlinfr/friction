@@ -43,6 +43,17 @@ function stubMessageHandler() {
   Object.defineProperty(window, 'webkit', { configurable: true, value: { messageHandlers: { friction } } });
 }
 
+// The reel allowance count (localStorage __fr_reels), first load only like seedTune.
+// 35.49 reels: strength ((35.49 - 15) / 35)^2 = 0.343, so a hold averages 3500 * 0.343 = 1200 ms
+// (the old fresh-session value), a "load more" 857 ms and a stall one every ~23 s, all above their
+// floors, so every hold and stall is certain.
+export const TEST_REELS = 35.49;
+function seedReels(r) {
+  if (sessionStorage.getItem('__seededReels')) return;
+  sessionStorage.setItem('__seededReels', '1');
+  localStorage.setItem('__fr_reels', JSON.stringify({ r, last: Date.now() }));
+}
+
 function seedTune(tune) {
   if (sessionStorage.getItem('__seeded')) return;
   sessionStorage.setItem('__seeded', '1');
@@ -65,8 +76,12 @@ export class FakeInstagram {
    *                                 WKWebView; every posted message is kept in window.__posted
    * @param {object} [opts.tune]     seed localStorage __fr_tune (first load only, so a reload
    *                                 keeps whatever the panel saved)
+   * @param {number} [opts.reels]    the reel allowance count to start at (first load only).
+   *                                 Default TEST_REELS: friction on, with a typical reel hold of
+   *                                 1.2 s (what tests were written against). 0 = a fresh start
+   *                                 (the free reels: no friction at all); 50 = 100 %.
    */
-  async open(path, { config = {}, experimentDay, webkit = false, tune } = {}) {
+  async open(path, { config = {}, experimentDay, webkit = false, tune, reels = TEST_REELS } = {}) {
     const { page } = this;
     await page.route('**/*', (route) => {
       const req = route.request();
@@ -94,6 +109,7 @@ export class FakeInstagram {
     if (experimentDay) await page.addInitScript(seedExperimentId, experimentDay);
     if (webkit) await page.addInitScript(stubMessageHandler);
     if (tune) await page.addInitScript(seedTune, tune);
+    await page.addInitScript(seedReels, reels);
     // Same order as the app: FrictionSettings.configScript(), then friction.js.
     await page.addInitScript({ content: `window.__FRICTION_CONFIG__ = ${JSON.stringify(config)};` });
     await page.addInitScript({ path: ENGINE_PATH });

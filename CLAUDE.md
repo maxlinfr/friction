@@ -71,8 +71,10 @@ DESIGN.md                          design + feel principles (agents check agains
 
 ## Engine facts (friction.js)
 
-- Delays: `d = base · M · (1 + ALPHA·t) · ε`, ε lognormal with mean 1; `t` = minutes on friction
-  surfaces this session. All tunables are in the `T` object; `ALPHA = 0.05`, `SIGMA = 0.4`.
+- Reel allowance (DESIGN.md): one count `pr.r` (localStorage `__fr_reels`) drives everything.
+  `strength()` = 0 up to `T.allowance.free` reels, 1 at `T.allowance.reels`, a parabola between.
+  Delays: `d = full · M · strength · ε`, ε lognormal with mean 1, within [floor, cap]; below the
+  floor only now and then (at the floor). All tunables are in `T`; `SIGMA = 0.4`.
 - Surfaces: `surface()` → 'reels' | 'explore' | 'feed' | null. Video friction only on reels + feed.
 - A held video (Reels and feed) is never hidden: it stays visible but frozen under the loading
   overlay (real play() at playbackRate 0, muted). During that preload, Instagram's writes to
@@ -85,10 +87,9 @@ DESIGN.md                          design + feel principles (agents check agains
 - Experiment mode (`experiment: true`): each day is ON/OFF via FNV hash of `id|date`; sessions logged
   to localStorage `__fr_log`; stats panel at `instagram.com/#friction`. analysis/summarize.py
   reimplements the same hash — keep them in sync.
-- Pressure mode (`T.pressure.enabled`, off by default): `(1 + ALPHA·t)` becomes `2^(pressure/doubleAt)`;
-  reels/posts seen add pressure, time away removes it linearly (localStorage `__fr_pressure`).
-  Per-minute effects use `rampMin()`, the minute with the same multiplier. Late audio is gone.
-- Console test hooks: `__friction.status()`, `.setMinutes(n)`, `.setPressure(n)`, `.T`, `.testOverlay()`, `.stats()`.
+- Session minutes (`__fr_session`) are only logged for the stats panel; they drive nothing. Late audio is gone.
+- Console test hooks: `__friction.status()`, `.setReels(n)`, `.setMinutes(n)`, `.T`, `.testOverlay()`, `.stats()`.
+  Tests start at `TEST_REELS` (helpers.js: a 1.2 s average hold); pass `reels: 0` for a fresh start.
 
 ## Roadmap (do in order; check with owner before starting the next phase)
 

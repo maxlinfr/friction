@@ -8,7 +8,7 @@ import { test, expect } from './helpers.js';
 const HEAVY = { tuning: true };
 const heavyOn = { T: { heavyScroll: { enabled: true } } };
 const decels = async (ig) => (await ig.posted('scroll')).map((m) => m.decel);
-const setMinutes = (page, m) => page.evaluate((m) => window.__friction.setMinutes(m), m);
+const setReels = (page, n) => page.evaluate((n) => window.__friction.setReels(n), n);
 // Like Instagram: the URL changes, then the new page is drawn (a Reels page has its reel UI,
 // [id^="clipsoverlay"]; any other page doesn't).
 const nav = (page, path) => page.evaluate((p) => {
@@ -28,7 +28,7 @@ test.describe('messages to the app', () => {
     const all = await ig.posted();
     expect(all[0]).toEqual({ type: 'surface', surface: 'reels' });
     expect(all[1]).toEqual({ type: 'scroll', decel: 0.998 });
-    expect((await ig.T()).heavyScroll).toEqual({ enabled: false, normal: 0.998, heaviest: 0.985, perMin: 0.0004 });
+    expect((await ig.T()).heavyScroll).toEqual({ enabled: false, normal: 0.998, full: 0.985 });
   });
 
   test('every SPA surface change posts the surface (once) and the scroll rate', async ({ ig, page }) => {
@@ -49,18 +49,18 @@ test.describe('messages to the app', () => {
 
   test('heavy scroll disabled: always normal, even deep into a feed session', async ({ ig, page }) => {
     await ig.open('/', { webkit: true });
-    await setMinutes(page, 60);
+    await setReels(page, 100);
     await ig.runFor(30_000);
     for (const d of await decels(ig)) expect(d).toBe(0.998);
   });
 
-  test('heavy scroll enabled: feed decel = max(heaviest, normal - perMin * M * minutes); normal elsewhere', async ({ ig, page }) => {
-    await ig.open('/', { webkit: true, config: HEAVY, tune: heavyOn });
-    expect((await decels(ig))[0]).toBe(0.998); // minutes 0
-    await setMinutes(page, 10);
-    expect((await decels(ig)).at(-1)).toBe(0.994);
-    await setMinutes(page, 100);
-    expect((await decels(ig)).at(-1)).toBe(0.985); // floored at heaviest
+  test('heavy scroll enabled: feed decel = normal - (normal - full) * strength; normal elsewhere', async ({ ig, page }) => {
+    await ig.open('/', { webkit: true, config: HEAVY, tune: heavyOn, reels: 0 });
+    expect((await decels(ig))[0]).toBe(0.998); // the free reels
+    await setReels(page, 32.5); // halfway from 15 to 50: strength 0.25
+    expect((await decels(ig)).at(-1)).toBe(0.99475);
+    await setReels(page, 100);
+    expect((await decels(ig)).at(-1)).toBe(0.985); // 100 % and past it
     await nav(page, '/direct/t/1/');
     expect((await ig.posted()).filter((m) => m.type !== 'page').slice(-2)).toEqual([{ type: 'surface', surface: 'none' }, { type: 'scroll', decel: 0.998 }]);
     await nav(page, '/reels/');
@@ -69,41 +69,42 @@ test.describe('messages to the app', () => {
     expect((await decels(ig)).at(-1)).toBe(0.985);
   });
 
-  test('heavy scroll: re-sent only on a change >= 0.0005, checked at most every 5 s', async ({ ig, page }) => {
-    await ig.open('/', { webkit: true, config: HEAVY, tune: heavyOn });
-    await setMinutes(page, 10);
+  test('heavy scroll: re-sent only on a change >= 0.0005', async ({ ig, page }) => {
+    await ig.open('/', { webkit: true, config: HEAVY, tune: heavyOn, reels: 0 });
+    await setReels(page, 32.5);
     const n = (await decels(ig)).length;
-    await ig.runFor(30_000); // +0.5 min on the feed: the rate moves by 0.0002 -> nothing sent
+    await setReels(page, 32.6); // moves it by ~0.0001: nothing sent
+    await ig.runFor(10_000);
     expect((await decels(ig)).length).toBe(n);
-    await ig.runFor(60_000); // +1.5 min total: moved by 0.0006 -> sent once, on a 5 s check
+    await setReels(page, 40); // ~0.0045 heavier: sent
     const d = await decels(ig);
     expect(d.length).toBe(n + 1);
-    expect(d.at(-1)).toBeCloseTo(0.998 - 0.0004 * 11.25, 4);
+    expect(d.at(-1)).toBeCloseTo(0.998 - 0.013 * (25 / 35) ** 2, 5);
   });
 
   test('heavy scroll scales with intensity and is off on an OFF day', async ({ ig, page }) => {
     await ig.open('/', { webkit: true, config: { ...HEAVY, intensity: 0 }, tune: heavyOn });
-    await setMinutes(page, 30);
+    await setReels(page, 100);
     await ig.runFor(10_000);
     for (const d of await decels(ig)) expect(d).toBe(0.998);
   });
 
   test('heavy scroll is live-tunable: enabling it in T takes effect at the next check', async ({ ig, page }) => {
     await ig.open('/', { webkit: true });
-    await setMinutes(page, 10);
+    await setReels(page, 50);
     await page.evaluate(() => { window.__friction.T.heavyScroll.enabled = true; });
     await ig.runFor(5000);
-    expect((await decels(ig)).at(-1)).toBeCloseTo(0.994, 4); // + a few seconds of session
+    expect((await decels(ig)).at(-1)).toBe(0.985);
   });
 
   test('saving in the tuning panel re-sends the scroll rate at once', async ({ ig, page }) => {
     await ig.open('/', { webkit: true, config: HEAVY });
-    await setMinutes(page, 10);
+    await setReels(page, 50);
     await ig.runFor(1000);
     await page.click('[data-fr-tune="button"]');
     await page.check('[data-fr-key="T.heavyScroll.enabled"]');
     await page.click('[data-fr-tune="save"]');
-    expect((await decels(ig)).at(-1)).toBeCloseTo(0.994, 4);
+    expect((await decels(ig)).at(-1)).toBe(0.985);
   });
 
   test('debug log lines are still posted as strings alongside the objects', async ({ ig, page }) => {

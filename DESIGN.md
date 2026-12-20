@@ -10,8 +10,9 @@ them. Changing one is a conversation with the owner, not an implementation detai
 2. **Never show a paused state.** Buffering uses `playbackRate = 0`, not `pause()`, so Instagram's
    own paused UI never appears. Spinners imitate Instagram's own loading indicator.
 3. **Nothing mechanical.** Every delay has lognormal jitter. No fixed intervals someone could learn.
-4. **Ramp, don't wall.** Friction starts mild and grows with time on the surface. Grace periods
-   before colour drain (5 min) and sticky swipes (3 min).
+4. **Free, then a ramp, never a wall.** Friction follows the reel allowance (below): none at all
+   for the first reels, so a quick check is plain Instagram, then a curve that starts flat. Even at
+   100 % you can still scroll; it is just slow.
 5. **Fade, never snap.** Visual changes transition (colour returns over 2 s when you leave a surface).
 6. **Never touch what matters.** DMs, profiles, posting, stories you open on purpose, settings and
    login: zero friction, always. A mutation request (like, comment, follow) is never delayed.
@@ -21,34 +22,36 @@ them. Changing one is a conversation with the owner, not an implementation detai
    a blank). When the hold ends, the video plays at once: the real loading happened behind the
    overlay. (The feed has no video friction for now, see below.)
 
-## Friction redesign (agreed direction; first version built 2026-12-19, off by default)
-The default is still the time-based ramp above. Pressure mode (`T.pressure.enabled`, a switch in the
-tuning panel) is the first version of this redesign, for the owner to try on the phone. Its numbers
-are proposals until the owner agrees them (CLAUDE.md rule 7): 1 per new reel on screen, 0.5 per feed
-post reaching the middle of the screen, 1 per Explore "load more"; friction x2 every 30; minus 60 an
-hour while the app is closed or in the background (DMs and profiles neither add nor remove). Each
-effect keeps its own floor and cap. Not yet built: a separate curve per surface (one curve for all).
-Late audio was removed from the engine on 2026-12-19 (owner). Once pressure mode becomes the
-default, it replaces principle 4's "grows with time on the surface".
-
-1. **Pressure, not time.** One shared pressure score drives all friction. A reel adds pressure when
-   it first *appears* on screen, not when it plays. Feed posts and Explore opens add pressure too,
-   each with its own scaling, and each surface turns pressure into friction with its own curve.
-2. **Exponential growth, no ceiling.** Friction grows exponentially with pressure. There is no
-   overall cap.
-3. **Linear decay with time away.** Pressure drops by a fixed amount per hour outside the app.
-   Friction should be easier to gain than to lose, so a big binge takes proportionally longer to
-   wear off. This replaces the current "reset after 10 minutes away".
-4. **Hard per-event caps.** However high pressure gets, each effect has a limit: the longest single
-   loading hold, the most of a video's playback that can be spent buffering, the highest
-   spring-back chance, and a saturation floor.
-5. **Fewer effects.**
-   - Core: the loading hold between reels, and occasional mid-video buffering.
-     Proposed as core: the load-more hold on the feed and Explore.
-   - Secondary, capped: sticky swipes.
-   - Colour drain: much milder, or off. It must never feel forced or obvious.
-   - Dropped: late audio and tap delay.
-   - Beta only, after testing with others: temporary quality dips, and staggered Explore thumbnails.
+## The reel allowance (owner 2026-12-19; replaces the time ramp)
+One count drives all friction: how much of the endless parts you have seen. Decided with the owner
+after looking for a basis rather than guessing a feel:
+- **Basis.** Public data has no distribution of binge lengths. The best anchor is Hunt et al. 2018
+  (college students, ~18–22): limiting each app to ~10 min a day reduced loneliness and depression.
+  Regret studies (Guo et al., CHI 2025) find regret follows unintended use more than length, so the
+  free part covers a quick deliberate check, not a "typical" session (typical is what Instagram
+  achieves, not what's healthy).
+- **100 % = 50 reels,** about 10 minutes of pure Reels at the owner's measured pace (~5 a minute,
+  from report logs). Swiping fast or slow, the allowance is the same; fast just uses it sooner.
+- **The first 15 reels are free:** no hold, no pause, nothing (about 3 minutes).
+- **In between, a parabola** (strength = u², u = 0 at 15 reels to 1 at 50), switchable to an
+  exponential in the tuning panel. No separate "drift zone": a flat start already is one.
+- **Every effect is set by its value at 100 %,** times the intensity. A hold whose average is below
+  its floor comes only now and then, at the floor, so nothing flashes up for a few ms.
+- **What counts:** a reel once it plays on screen after its loading hold (a reel flung past while
+  loading doesn't); a long reel once per 12 s of playing, so sitting on one reel still counts, but
+  not after 2 minutes without a touch; a feed post reaching the middle of the screen 0.5; an
+  Explore "load more" 1. Plain time in the app does **not** count (owner: DMs, profiles and
+  posting must stay free, or people do them in the real app, one tap from its Reels).
+- **Away:** 10 reels come back per hour the app is closed or in the background, linearly. Pages
+  without friction neither add nor give back. The count keeps going past 100 %, so a bigger binge
+  takes longer to wear off. There is no 10-minute session reset any more.
+- **Effects:** core = the loading hold before a reel and mid-reel buffering, plus the "load more"
+  pause; secondary = sticky swipes (capped, still unconfirmed on the phone); colour drain milder
+  (75 % at 100 %; the owner has it off); heavy scrolling optional. Dropped: late audio (removed
+  2026-12-19) and tap delay. Beta only, after testing with others: quality dips, staggered Explore
+  thumbnails. Not built: a separate curve per surface.
+- **At 100 %** a reel waits ~3.5 s to load and buffers ~2 s every ~8 s of watching: roughly 40 % of
+  the time on Reels is waiting, so leaving is the nicer option, but it is never blocked.
 
 **Decided 2026-12-01, being built in the current round**
 - ~~**Feed videos are tap-to-play.**~~ **Dropped 2026-12-10 (owner, report #7):** Instagram's own
