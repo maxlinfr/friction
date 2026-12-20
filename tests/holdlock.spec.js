@@ -14,9 +14,8 @@ import { test, expect } from './helpers.js';
 const logs = async (page) => (await page.evaluate(() => window.__friction.logs())).join('\n');
 const raw = (page, id) => page.evaluate((id) => window.__media.raw(id), id);
 const call = (page, i) => page.evaluate((i) => window.fx.callState(i), i);
-// Late audio (a random mute right after release) and stalls off: what's checked at release is the
-// hold's own doing.
-const OPTS = { config: { tuning: true }, tune: { effects: { lateAudio: false, stall: false } } };
+// Stalls off: what's checked at release is the hold's own doing.
+const OPTS = { config: { tuning: true }, tune: { effects: { stall: false } } };
 
 // Instagram's player: listeners on the element and on the document (capture and bubble), counting
 // each event any of them gets once. `sound`: Instagram's sound state before the reel plays.

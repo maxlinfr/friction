@@ -7,15 +7,17 @@ Friction only applies on **Reels, Explore and the home feed**. DMs, profiles and
 
 | Mechanic | What the user feels | Fresh session → 30 min in |
 |---|---|---|
-| Loading screen | frozen first frame, tinted layer + spinner, buttons still visible | ~1.2 s (0.7 s min) → ~3 s |
-| Mid-video buffering | frame freezes with spinner, then continues | ~1 s every ~29 s → ~2.5 s every ~8 s |
+| Loading screen (Reels) | frozen first frame, tinted layer + spinner, buttons still visible | ~1.2 s (0.7 s min) → ~3 s |
+| Mid-video buffering (Reels) | frame freezes with spinner, then continues | ~1 s every ~29 s → ~2.5 s every ~8 s |
 | Slow "load more" | feed runs out for a beat, like bad wifi | ~1 s → ~2.5 s |
-| Late audio | sound kicks in ~0.5 s after video (35% of reels) | random |
 | Colour drain | saturation creeps down after 5 min, floor 55% | 100% → 70% |
-| Sticky swipes | some swipes spring back on Reels after 3 min | 0% → 14% |
+| Sticky swipes | some swipes spring back on Reels after 3 min (not yet seen on a phone) | 0% → 14% |
+| Heavy scrolling (off by default) | feed flicks stop sooner | iOS normal → a little heavier |
 
 All delays are `base × intensity × (1 + αt) × ε`, with ε lognormal (mean 1), so it never feels mechanical.
-The session clock resets after 10 minutes away. Intensity (Off / Light / Normal / Strong) lives in **iOS Settings → Friction**.
+The session clock resets after 10 minutes away.
+**Pressure mode** (new, off by default, switch in the tuning panel): friction follows the reels and posts you have seen instead of minutes, doubling every 30 reels, and wears off by 60 an hour while the app is closed (DESIGN.md, friction redesign).
+Video friction is on Reels only; the feed keeps the slow "load more". Intensity (Off / Light / Normal / Strong) lives in **iOS Settings → Friction**.
 
 ## Status & roadmap
 
@@ -34,7 +36,7 @@ Details and acceptance criteria: [CLAUDE.md](CLAUDE.md).
 ```
 npm ci                         # once
 npx playwright install webkit  # once
-npm test                       # 26 WebKit tests of the engine against a fake Instagram page (~20 s)
+npm test                       # ~200 WebKit tests of the engine against a fake Instagram page (~5 min)
 npm run build:userscripts      # regenerate testing/*.user.js after changing friction.js
 npm run check:userscripts      # fails if the userscripts are out of date
 ```

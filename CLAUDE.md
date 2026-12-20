@@ -85,7 +85,10 @@ DESIGN.md                          design + feel principles (agents check agains
 - Experiment mode (`experiment: true`): each day is ON/OFF via FNV hash of `id|date`; sessions logged
   to localStorage `__fr_log`; stats panel at `instagram.com/#friction`. analysis/summarize.py
   reimplements the same hash — keep them in sync.
-- Console test hooks: `__friction.status()`, `.setMinutes(n)`, `.T`, `.testOverlay()`, `.stats()`.
+- Pressure mode (`T.pressure.enabled`, off by default): `(1 + ALPHA·t)` becomes `2^(pressure/doubleAt)`;
+  reels/posts seen add pressure, time away removes it linearly (localStorage `__fr_pressure`).
+  Per-minute effects use `rampMin()`, the minute with the same multiplier. Late audio is gone.
+- Console test hooks: `__friction.status()`, `.setMinutes(n)`, `.setPressure(n)`, `.T`, `.testOverlay()`, `.stats()`.
 
 ## Roadmap (do in order; check with owner before starting the next phase)
 

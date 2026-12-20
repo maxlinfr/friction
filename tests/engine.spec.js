@@ -306,3 +306,24 @@ test.describe('never slowed', () => {
     expect(await ig.rootFilter()).toBe('');
   });
 });
+
+test('sticky swipes: past the grace period a full swipe on Reels springs back (T.springBack)', async ({ ig, page }) => {
+  // Chance 1 and no grace, so the one swipe must spring back.
+  await ig.open('/reels/', { config: { tuning: true }, tune: { T: { springBack: { grace: 0, start: 1, max: 1 } } } });
+  await page.evaluate(() => {
+    const sc = document.createElement('div');
+    sc.id = 'reelscroll';
+    sc.style.cssText = 'position:fixed;inset:0;overflow-y:scroll;z-index:9';
+    const inner = document.createElement('div');
+    inner.style.height = (innerHeight * 5) + 'px';
+    sc.appendChild(inner);
+    document.body.appendChild(sc);
+  });
+  await page.evaluate(() => window.__friction.setMinutes(1));
+  const scroll = (y) => page.evaluate((y) => { document.getElementById('reelscroll').scrollTop = y; }, y);
+  await scroll(10); await ig.runFor(300); // first scroll: the scroller is found
+  expect(await page.evaluate(() => window.__friction.logs().join('\n'))).toMatch(/sticky swipes: watching div#reelscroll/);
+  await scroll(10 + await page.evaluate(() => innerHeight)); await ig.runFor(300); // a full swipe
+  expect(await page.evaluate(() => window.__friction.logs().join('\n'))).toMatch(/spring back/);
+  expect((await ig.status()).swipesSeen).toBe(1);
+});

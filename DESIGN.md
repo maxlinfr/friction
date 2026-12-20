@@ -21,10 +21,15 @@ them. Changing one is a conversation with the owner, not an implementation detai
    a blank). When the hold ends, the video plays at once: the real loading happened behind the
    overlay. (The feed has no video friction for now, see below.)
 
-## Prospective: friction redesign (agreed direction, not implemented)
-The current engine still uses the time-based ramp above. This is where it's heading. The numbers
-are set with the owner before anything is built (CLAUDE.md rule 7). Once it ships, it replaces
-principle 4's "grows with time on the surface".
+## Friction redesign (agreed direction; first version built 2026-12-19, off by default)
+The default is still the time-based ramp above. Pressure mode (`T.pressure.enabled`, a switch in the
+tuning panel) is the first version of this redesign, for the owner to try on the phone. Its numbers
+are proposals until the owner agrees them (CLAUDE.md rule 7): 1 per new reel on screen, 0.5 per feed
+post reaching the middle of the screen, 1 per Explore "load more"; friction x2 every 30; minus 60 an
+hour while the app is closed or in the background (DMs and profiles neither add nor remove). Each
+effect keeps its own floor and cap. Not yet built: a separate curve per surface (one curve for all).
+Late audio was removed from the engine on 2026-12-19 (owner). Once pressure mode becomes the
+default, it replaces principle 4's "grows with time on the surface".
 
 1. **Pressure, not time.** One shared pressure score drives all friction. A reel adds pressure when
    it first *appears* on screen, not when it plays. Feed posts and Explore opens add pressure too,

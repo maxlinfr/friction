@@ -140,6 +140,43 @@ test.describe('tuning panel', () => {
     expect(await page.locator('[data-fr-tune="info"]').textContent()).toMatch(/minutes 12\.0/);
   });
 
+  test('cards (2026-12-19): plain labels and live lines, buffering in seconds, saved values kept exactly, ranges checked, late audio gone', async ({ ig, page }) => {
+    // The owner's saved values, one of them shown in other units (a rate shown as "every N s").
+    await ig.open('/reels/', { config: TUNING, tune: { T: { stallRate0: 0.04, heavyScroll: { heaviest: 0.5 } } } });
+    await openPanel(ig, page);
+    const panel = page.locator(panelSel);
+    await expect(panel).toContainText('Loading hold before a reel');
+    await expect(panel).toContainText('Typical hold');
+    await expect(panel).toContainText('App fixes (not friction)');
+    expect(await page.locator(field('effects.lateAudio')).count()).toBe(0);
+    expect(await page.locator(field('T.pressure.enabled')).count()).toBe(1);
+    expect(await page.locator(field('T.colour.floor')).count()).toBe(1);
+    expect(await page.locator(field('T.springBack.max')).count()).toBe(1);
+    await expect(page.locator('[data-fr-tune="now"]').first()).toContainText('friction x1.00');
+    expect(await page.inputValue(field('T.stallRate0'))).toBe('25'); // 1 / 0.04
+    // Untouched: saved exactly as they were (not 1 / 25 rounded, and not re-checked).
+    await page.click('[data-fr-tune="save"]');
+    expect(await tuneStore(page)).toEqual({ T: { stallRate0: 0.04, heavyScroll: { heaviest: 0.5 } } });
+    // Edited in seconds, stored as a rate.
+    await page.fill(field('T.stallRateMax'), '5');
+    await page.click('[data-fr-tune="save"]');
+    expect((await ig.T()).stallRateMax).toBe(0.2);
+    expect((await ig.status()).secondsBetweenStalls).toBe(25);
+    // Out of range is refused.
+    await page.fill(field('T.heavyScroll.heaviest'), '0.6');
+    await page.click('[data-fr-tune="save"]');
+    expect(await page.locator('[data-fr-tune="msg"]').textContent()).toMatch(/Not saved.*heaviest \(0\.8-0\.9999\)/);
+    // Jump to pressure.
+    await page.fill(field('T.heavyScroll.heaviest'), '0.985');
+    await page.check(field('T.pressure.enabled'));
+    await page.click('[data-fr-tune="save"]');
+    await page.fill(field('pressure'), '30');
+    await page.click('[data-fr-tune="set-pressure"]');
+    expect((await ig.status()).growth).toBe(2);
+    await ig.runFor(1000);
+    expect(await page.locator('[data-fr-tune="info"]').textContent()).toMatch(/ramp\s+pressure\s+pressure 30\.\d\s+friction x2\.\d\d/);
+  });
+
   test('copy puts the full effective config JSON on the clipboard', async ({ ig, page }) => {
     await ig.open('/reels/', { config: TUNING });
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
