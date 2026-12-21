@@ -547,6 +547,8 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
       // The Reels comments sheet, moved down onto the bottom line (see placeSheet).
       '[data-fr-drop]{translate:0 var(--fr-drop,0px) !important}' +
       '[data-fr-sheet]{transition:translate .25s ease}' +
+      // The sheet's clipping boxes can't scroll (see clipSheet).
+      '[data-fr-clip]{overflow:clip !important}' +
       // Instagram's mute flash after a tap on a reel (see flashWatch).
       '[data-fr-noflash]{opacity:0 !important;visibility:hidden !important}';
     (document.head || document.documentElement).appendChild(st);
@@ -1318,8 +1320,24 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
     for (const n of c.chain) clearFit(n);
     clearPad(c.chain[0]);
     if (c.frame) { clearDrop(c.frame); c.frame.removeAttribute('data-fr-sheet'); }
+    if (c.clipped) for (const n of c.clipped) n.removeAttribute('data-fr-clip');
     log('comment bar let go (' + why + ')');
     syncPageLock();
+  }
+  // While the keyboard shrinks the view, WebKit scrolls an overflow:hidden box to reveal the
+  // focused text box (CI 2026-12-21: the sheet's fixed wrapper scrolled 83 px, so everything in
+  // it was drawn 83 px off from where placeSheet put it). overflow:clip forbids all scrolling,
+  // programmatic too (Safari 16+; the app needs iOS 17), so the sheet and the boxes around it
+  // (up to, not including, <body>) get it while we manage the sheet. Only boxes that are hidden
+  // on both axes: the sheet's own lists (auto / scroll) are untouched and still scroll.
+  // Returns the boxes, for unpinBar to put back.
+  function clipSheet(frame) {
+    const boxes = [];
+    for (let n = frame; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (cs.overflowX === 'hidden' && cs.overflowY === 'hidden') { n.setAttribute('data-fr-clip', ''); boxes.push(n); }
+    }
+    return boxes;
   }
   function syncCommentBar() {
     try {
@@ -1330,7 +1348,7 @@ window.__FRICTION_CONFIG__ = { intensity: 1.0, debug: true };
         const f = findCommentBar();
         if (!f) return;
         cbar = Object.assign(f, { placed: false, sheet: !!f.frame && getComputedStyle(f.frame).position !== 'fixed' });
-        if (cbar.sheet) { f.frame.setAttribute('data-fr-sheet', ''); calmVideos('the comments opened'); }
+        if (cbar.sheet) { f.frame.setAttribute('data-fr-sheet', ''); cbar.clipped = clipSheet(f.frame); calmVideos('the comments opened'); }
         log('comment bar found:', describeShort(f.bar), JSON.stringify(rectOf(f.bar)), 'in', f.frame ? describeShort(f.frame) : 'the page',
           '; sized:', f.chain.map(describeShort).join(' < '));
         syncPageLock();
