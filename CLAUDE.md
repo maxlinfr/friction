@@ -17,11 +17,12 @@ Goal: invisible friction, not blocking. Human overview: README.md.
 ## Agents (`.claude/agents/`)
 
 The main session is the **lead**: owns the roadmap, commits, and talks to the owner.
+
 - `engine-dev`: friction.js, tests/, userscript generator. Local-only; never commits.
-- `ios-ci`: Swift, project.yml, workflows. Runs the `ci-loop` skill; the only *subagent* that pushes.
+- `ios-ci`: Swift, project.yml, workflows. Runs the `ci-loop` skill; the only _subagent_ that pushes.
 - `reviewer`: read-only check of the diff against these rules and DESIGN.md (full lane only).
-Design/feel decisions are made by the owner + lead, recorded in DESIGN.md.
-Hooks in `.claude/settings.json` enforce rules 1, 2, 4, 5 and the feel-defaults half of rule 7.
+  Design/feel decisions are made by the owner + lead, recorded in DESIGN.md.
+  Hooks in `.claude/settings.json` enforce rules 1, 2, 4, 5 and the feel-defaults half of rule 7.
 
 ## Iteration lanes: pick the lightest one that fits
 
@@ -36,7 +37,7 @@ branch `live` each time the app opens, so engine-only changes never need a rebui
   3. Run `npx playwright test`, then `npm run build:userscripts`.
   4. Commit on the working branch, and `git push origin HEAD:live`.
   5. Tell the owner to fully close and reopen the app, and what to check.
-  There's no reviewer and no CI wait. CI runs on the branch anyway.
+     There's no reviewer and no CI wait. CI runs on the branch anyway.
 - **Full lane (Swift / project.yml / workflows, new features, the redesign, anything risky):**
   agents as above, the `reviewer` before merging, `ci-loop` for the macOS build, and a new `.ipa`
   for the owner to re-sideload. Batch all shell changes into one build per round.
@@ -66,8 +67,9 @@ DESIGN.md                          design + feel principles (agents check agains
 4. **No `innerHTML` in the engine** (Instagram may enforce Trusted Types). Build DOM with createElement.
 5. **Never put Instagram credentials, Apple credentials, or API keys in the repo.** CI secrets only.
 6. **Small commits, one concern each.** Push → let CI judge → fix. Don't stack unverified changes.
-7. Stop and ask the owner before: changing friction *feel* defaults (the numbers in `T` in
+7. Stop and ask the owner before: changing friction _feel_ defaults (the numbers in `T` in
    friction.js), anything touching signing/certificates, or adding a paid service.
+8. Never set ALLOW_TEST_EDITS=1 yourself. Tests and eslint-suppressions.json are the spec; if one seems wrong, stop and ask me.
 
 ## Engine facts (friction.js)
 
@@ -96,7 +98,9 @@ DESIGN.md                          design + feel principles (agents check agains
 ## Roadmap (do in order; check with owner before starting the next phase)
 
 ### Phase 1 — feedback loop (first task)
+
 Done when all of these work and are documented in README.md:
+
 - [x] CI builds for the **simulator**, boots an iPhone simulator, installs + launches the app, waits,
       takes screenshots with `xcrun simctl io booted screenshot`, uploads them as artifact `screenshots`.
       (Without login, Instagram's login page is the expected screenshot.)
@@ -109,18 +113,22 @@ Done when all of these work and are documented in README.md:
 - [x] CI runs those tests too.
 
 ### Phase 2 — TestFlight-ready
+
 Bundle ID `com.maxlin.friction` (team ID via build setting placeholder), AppIcon asset catalog
 (placeholder icon OK), `PrivacyInfo.xcprivacy` declaring UserDefaults (reason CA92.1), build number
 bump strategy, CI job that archives + uploads to TestFlight using an App Store Connect API key from
 GitHub secrets (owner creates the key and secrets).
 
 ### Phase 3 — hub
+
 Home screen with Instagram + YouTube Shorts tiles. Per-site adapter in the engine (surfaces + which
 requests count as "load more"). Instagram adapter = current behaviour.
 
 ### Later — Screen Time (blocked on Apple's Family Controls distribution approval)
+
 Shield native apps + redirect via notification. Do not start without the owner.
 
 ## Things only a human can verify
-How friction *feels*, real Instagram login/behaviour, Screen Time, App Store Connect setup.
+
+How friction _feels_, real Instagram login/behaviour, Screen Time, App Store Connect setup.
 When a change needs one of these, say exactly what the owner should check.
