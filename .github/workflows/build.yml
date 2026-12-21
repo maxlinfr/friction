@@ -43,9 +43,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run check:userscripts
       - run: npx playwright install --with-deps webkit
-      - run: npm test # CI=true -> forbidOnly + html report
+      - run: npm run verify # lint + check:userscripts + tests; CI=true -> forbidOnly + html report
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

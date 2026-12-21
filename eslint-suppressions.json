@@ -1,0 +1,13 @@
+{
+  "Friction/Resources/friction.js": {
+    "no-empty": {
+      "count": 197
+    },
+    "no-restricted-syntax": {
+      "count": 14
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  }
+}

@@ -6,9 +6,17 @@
   "scripts": {
     "test": "playwright test",
     "build:userscripts": "node scripts/build-userscripts.mjs",
-    "check:userscripts": "node scripts/build-userscripts.mjs --check"
+    "check:userscripts": "node scripts/build-userscripts.mjs --check",
+    "lint": "eslint Friction/Resources/friction.js",
+    "typecheck": "tsc -p .",
+    "verify": "npm run lint && npm run check:userscripts && npm test",
+    "prepare": "git config core.hooksPath .githooks || true"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1"
+    "@eslint/js": "^9.39.5",
+    "@playwright/test": "1.65.1",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.1",
+    "typescript": "^7.1.2"
   }
 }

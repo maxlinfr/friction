@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fast checks only: lint + test-spec guard. Full suite runs via `npm run verify` / CI.
+node scripts/check-tests-unmodified.mjs || exit 1
+npm run --silent lint || exit 1
