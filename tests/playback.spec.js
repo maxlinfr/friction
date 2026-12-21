@@ -288,12 +288,12 @@ test.describe('loading hold absorbs the real loading (max(fake, real), never fak
     expect((await rates()).map((r) => r.v)).toEqual([0]);
     const playsBefore = await ig.mediaPlays('v1');
     // Instagram recycles the element for the next reel mid-stall; it is still loading.
-    const c = await page.evaluate(() => {
+    const c = await page.evaluate((cap) => {
       const v = document.getElementById('v1');
       v.src = '/__fixture/media/6.wav';
-      window.__media.loadIn('v1', 6000); // longer than any stall (cap 4000)
+      window.__media.loadIn('v1', cap + 1000); // longer than any stall, inside REAL_LOAD_CAP_MS (8 s)
       return window.fx.play('v1');
-    });
+    }, stall.cap);
     await ig.runFor(stall.cap + 100); // the old stall's end time has passed, inside the hold
     expect(await ig.overlays()).toEqual([{ background: `rgba(0, 0, 0, ${loadingTint})`, display: 'flex' }]);
     expect((await ig.video('v1')).playbackRate).toBe(0);

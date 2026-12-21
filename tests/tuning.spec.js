@@ -33,7 +33,7 @@ test.describe('tuning panel', () => {
     expect(await page.locator('[data-fr-tune]').count()).toBe(0);
     await page.evaluate(() => window.__friction.tuning.open());
     expect(await page.locator(panelSel).count()).toBe(0);
-    expect((await ig.T()).videoStart.full).toBe(3500);
+    expect((await ig.T()).videoStart.full).toBe(5000);
     expect((await ig.status()).intensity).toBe(1);
   });
 
@@ -59,8 +59,8 @@ test.describe('tuning panel', () => {
       .map((b) => b.getBoundingClientRect()).filter((r) => r.width < 44 || r.height < 44).length, panelSel);
     expect(small).toBe(0);
     // Every tunable is there, nested ones included, plus SIGMA / intensity / effects.
-    for (const k of ['T.videoStart.full', 'T.stall.cap', 'T.stall.every', 'T.bufferTint', 'T.allowance.reels',
-      'T.allowance.exponential', 'T.heavyScroll.enabled', 'T.heavyScroll.full', 'SIGMA', 'intensity', 'effects.stall', 'effects.commentBar']) {
+    for (const k of ['T.videoStart.full', 'T.stall.cap', 'T.stall.every', 'T.bufferTint', 'T.pressure.reel',
+      'T.pressure.exponential', 'T.heavyScroll.enabled', 'T.heavyScroll.full', 'SIGMA', 'intensity', 'effects.stall', 'effects.commentBar']) {
       expect(await page.locator(field(k)).count(), k).toBe(1);
     }
     const info = await page.locator('[data-fr-tune="info"]').textContent();
@@ -77,29 +77,30 @@ test.describe('tuning panel', () => {
     await ig.open('/reels/', { config: TUNING });
     await openPanel(ig, page);
     await page.fill(field('T.videoStart.full'), '2000');
-    await page.click(`[aria-label="T.stall.cap plus"]`); // stepper: 4000 -> 4100
-    await page.fill(field('T.allowance.reels'), '40');
+    await page.click(`[aria-label="T.stall.cap plus"]`); // stepper: 6000 -> 6100
+    await page.fill(field('T.pressure.reel'), '4');
     await page.click('[data-fr-tune="save"]');
     expect(await page.locator('[data-fr-tune="msg"]').textContent()).toBe('Saved and applied');
-    expect(await tuneStore(page)).toEqual({ T: { videoStart: { full: 2000 }, stall: { cap: 4100 }, allowance: { reels: 40 } } });
+    expect(await tuneStore(page)).toEqual({ T: { videoStart: { full: 2000 }, stall: { cap: 6100 }, pressure: { reel: 4 } } });
     expect((await ig.T()).videoStart.full).toBe(2000); // live
-    expect((await ig.T()).stall.cap).toBe(4100);
-    const st = await page.evaluate(() => window.__friction.setReels(40));
-    expect(st.avgVideoStartMs).toBe(2000); // 100 % is now 40 reels
+    expect((await ig.T()).stall.cap).toBe(6100);
+    const st = await page.evaluate(() => window.__friction.setPressure(100));
+    expect(st.avgVideoStartMs).toBe(2000);
+    expect(st.reelsTo100).toBe(25); // 4 points a reel
 
     await page.reload();
     await expect.poll(() => page.evaluate(() => !!window.__friction && !!window.fx)).toBe(true);
     expect((await ig.T()).videoStart.full).toBe(2000);
-    expect((await page.evaluate(() => window.__friction.tuning.effective())).allowance).toBe(40);
+    expect((await ig.T()).pressure.reel).toBe(4);
     await openPanel(ig, page);
     expect(await page.inputValue(field('T.videoStart.full'))).toBe('2000');
 
     await page.click('[data-fr-tune="reset"]');
     expect(await tuneStore(page)).toBe(null);
-    expect((await ig.T()).videoStart.full).toBe(3500);
-    expect((await ig.T()).stall.cap).toBe(4000);
-    expect((await page.evaluate(() => window.__friction.tuning.effective())).allowance).toBe(50);
-    expect(await page.inputValue(field('T.videoStart.full'))).toBe('3500');
+    expect((await ig.T()).videoStart.full).toBe(5000);
+    expect((await ig.T()).stall.cap).toBe(6000);
+    expect((await ig.T()).pressure.reel).toBe(2);
+    expect(await page.inputValue(field('T.videoStart.full'))).toBe('5000');
   });
 
   test('an invalid number is not saved', async ({ ig, page }) => {
@@ -109,7 +110,7 @@ test.describe('tuning panel', () => {
     await page.click('[data-fr-tune="save"]');
     expect(await page.locator('[data-fr-tune="msg"]').textContent()).toMatch(/Not saved.*T\.videoStart\.full/);
     expect(await tuneStore(page)).toBe(null);
-    expect((await ig.T()).videoStart.full).toBe(3500);
+    expect((await ig.T()).videoStart.full).toBe(5000);
   });
 
   test('effect switch: video hold off -> Reels play at once; intensity override 0 -> no friction', async ({ ig, page }) => {
@@ -130,30 +131,30 @@ test.describe('tuning panel', () => {
     await ig.expectArrives('PolarisClipsTabDesktopPaginationQuery');
   });
 
-  test('jump to a reel count uses setReels', async ({ ig, page }) => {
+  test('jump to a pressure uses setPressure', async ({ ig, page }) => {
     await ig.open('/reels/', { config: TUNING });
     await openPanel(ig, page);
-    await page.fill(field('reels'), '50');
-    await page.click('[data-fr-tune="set-reels"]');
-    expect((await ig.status()).reels).toBe(50);
+    await page.fill(field('pressure'), '100');
+    await page.click('[data-fr-tune="set-pressure"]');
+    expect((await ig.status()).pressure).toBe(100);
     await ig.runFor(1000);
-    expect(await page.locator('[data-fr-tune="info"]').textContent()).toMatch(/reels\s+50\.0 of 50\s+friction 100 %/);
+    expect(await page.locator('[data-fr-tune="info"]').textContent()).toMatch(/pressure 100\.0\s+friction 100 %/);
   });
 
-  test('cards (2026-12-19): plain labels and live lines, old ramp keys dropped, ranges checked, late audio gone', async ({ ig, page }) => {
-    // Saved values from the minutes ramp: those keys no longer exist.
-    await ig.open('/reels/', { config: TUNING, reels: 0, tune: { T: { stallRate0: 0.04, heavyScroll: { heaviest: 0.5 } }, ALPHA: 0.07 } });
+  test('cards: plain labels and live lines, old ramp and allowance keys dropped, ranges checked, late audio gone', async ({ ig, page }) => {
+    // Saved values from the minutes ramp and the reel allowance: those keys no longer exist.
+    await ig.open('/reels/', { config: TUNING, pressure: 0, tune: { T: { stallRate0: 0.04, heavyScroll: { heaviest: 0.5 }, allowance: { reels: 40 } }, ALPHA: 0.07 } });
     expect((await ig.T()).heavyScroll).toEqual({ enabled: false, normal: 0.998, full: 0.985 });
     await openPanel(ig, page);
     const panel = page.locator(panelSel);
-    for (const t of ['Reel allowance', 'Loading hold before a reel', 'Typical hold at 100 %', 'App fixes (not friction)']) await expect(panel).toContainText(t);
-    for (const k of ['effects.lateAudio', 'ALPHA', 'T.stallRate0', 'T.pressure.enabled']) expect(await page.locator(field(k)).count(), k).toBe(0);
-    await expect(page.locator('[data-fr-tune="now"]').first()).toContainText('0.0 of 50 reels (0 %) · friction 0 % of full (free)');
+    for (const t of ['Pressure', 'A feed video adds', 'Loading hold before a reel', 'Typical hold at 100', 'App fixes (not friction)']) await expect(panel).toContainText(t);
+    for (const k of ['effects.lateAudio', 'ALPHA', 'T.stallRate0', 'T.pressure.enabled', 'T.allowance.reels']) expect(await page.locator(field(k)).count(), k).toBe(0);
+    await expect(page.locator('[data-fr-tune="now"]').first()).toContainText('pressure 0.0 (≈ 0 reels) · friction 0 % of full (free)');
     await page.click('[data-fr-tune="save"]');
     expect(await tuneStore(page)).toEqual({}); // the old keys are dropped
     await page.fill(field('T.stall.every'), '5');
     await page.click('[data-fr-tune="save"]');
-    expect((await page.evaluate(() => window.__friction.setReels(50))).secondsBetweenStalls).toBe(5);
+    expect((await page.evaluate(() => window.__friction.setPressure(100))).secondsBetweenStalls).toBe(5);
     await page.fill(field('T.heavyScroll.full'), '0.6');
     await page.click('[data-fr-tune="save"]');
     expect(await page.locator('[data-fr-tune="msg"]').textContent()).toMatch(/Not saved.*heavyScroll\.full \(0\.8-0\.9999\)/);
@@ -172,7 +173,8 @@ test.describe('tuning panel', () => {
     expect(c.engine).toBe('engine-test-1');
     expect(c.app).toBe('app-test-2');
     expect(c.T).toEqual(await ig.T());
-    expect(c.allowance).toBe(50);
+    expect(c.T.pressure.reel).toBe(2);
+    expect(typeof c.pressure).toBe('number');
     expect(c.SIGMA).toBe(0.4);
     expect(c.surface).toBe('reels');
     expect(c.effects.stall).toBe(true);
@@ -389,7 +391,7 @@ test.describe('tuning panel', () => {
     await openPanel(ig, page);
     await page.click('[data-fr-tune="copy"]');
     await expect(page.locator('[data-fr-tune="copy-text"]')).toBeVisible();
-    expect(JSON.parse(await page.inputValue('[data-fr-tune="copy-text"]')).T.videoStart.full).toBe(3500);
+    expect(JSON.parse(await page.inputValue('[data-fr-tune="copy-text"]')).T.videoStart.full).toBe(5000);
   });
 
   test('the log shows the last lines (debug off), including holds', async ({ ig, page }) => {

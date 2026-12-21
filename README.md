@@ -5,18 +5,18 @@ Instagram that gets quietly worse the longer you doomscroll: no popups, no block
 The app is a full-screen instagram.com with a script (`Friction/Resources/friction.js`) injected into every page.
 Friction only applies on **Reels, Explore and the home feed**. DMs, profiles and posting are never touched.
 
-Everything follows one **reel allowance**: 100 % = 50 reels (about 10 min of Reels). The first 15 reels are free, then friction rises on a parabola to its maximum at 100 %. A long reel counts once per 12 s, a feed post as half a reel; 10 reels come back per hour the app is closed. DMs, profiles and posting never count. Details: DESIGN.md.
+Everything follows one **pressure** score: 100 = full friction, and it keeps going past 100. A reel adds 2 (so about 50 reels, 10 min of Reels, reach 100), a feed video 2, a feed photo post 1, an Explore "load more" 2; a long reel or video adds 2 more per 12 s. Up to 10 it is free, then friction rises on a parabola through 100 and on, the waits growing until their caps. 20 points come off per hour the app is closed. DMs, profiles and posting never count. Details: DESIGN.md.
 
-| Mechanic | What the user feels | First 15 reels → 100 % |
+| Mechanic | What the user feels | Free (≤ 10) → 100 → cap |
 |---|---|---|
-| Loading screen (Reels) | frozen first frame, tinted layer + spinner, buttons still visible | none → ~3.5 s |
-| Mid-video buffering (Reels) | frame freezes with spinner, then continues | none → ~2 s every ~8 s |
-| Slow "load more" | feed runs out for a beat, like bad wifi | none → ~2.5 s |
+| Loading screen (Reels) | frozen first frame, tinted layer + spinner, buttons still visible | none → ~5 s → 15 s |
+| Mid-video buffering (Reels) | frame freezes with spinner, then continues | none → ~2 s every ~8 s → 6 s |
+| Slow "load more" | feed runs out for a beat, like bad wifi | none → ~2.5 s → 7.5 s |
 | Colour drain | saturation creeps down | 100% → 75% |
 | Sticky swipes | some swipes spring back on Reels (not yet seen on a phone) | 0% → 15% |
 | Heavy scrolling (off by default) | feed flicks stop sooner | iOS normal → a little heavier |
 
-Each delay is `value at 100 % × intensity × strength × ε`, with ε lognormal (mean 1), so it never feels mechanical.
+Each delay is `value at 100 × intensity × strength × ε` (within its cap), with ε lognormal (mean 1), so it never feels mechanical.
 Video friction is on Reels only; the feed keeps the slow "load more". Intensity (Off / Light / Normal / Strong) lives in **iOS Settings → Friction**.
 
 ## Status & roadmap

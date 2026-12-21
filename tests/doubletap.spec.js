@@ -443,6 +443,7 @@ test('a swipe (down, move 60 px, up) or a tap with a scroll in between is not a 
 });
 
 test('a pause during a loading hold cancels the hold cleanly; resuming plays without a new full hold', async ({ ig, page }) => {
+  test.setTimeout(90_000); // runs past the longest hold (15 s of fake time)
   await ig.open('/reels/'); // friction on
   await page.evaluate(buildReel);
   const c = await ig.play('v1');

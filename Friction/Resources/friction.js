@@ -195,21 +195,21 @@
   })();
   const minutes = () => s.t / 60;
 
-  // Testing hooks (console): __friction.setReels(40) sets the reel count, __friction.status()
+  // Testing hooks (console): __friction.setPressure(60) sets the pressure, __friction.status()
   // shows where every effect is. setMinutes only moves the session clock (logged for the stats
   // panel); it no longer drives friction.
   window.__friction.setMinutes = (m) => { s.t = m * 60; s.last = now(); return status(); };
   window.__friction.status = () => status();
-  // avg*Ms: the typical delay right now, before jitter and before its floor / cap.
+  // avg*Ms: the typical delay right now, within its cap, before jitter and before its floor.
   function status() {
     const k = strength();
     return {
       surface: surface(), minutes: +minutes().toFixed(1), intensity: M, condition, experiment: !!CFG.experiment,
-      reels: +pr.r.toFixed(1), allowance: T.allowance.reels, level: Math.round((100 * pr.r) / Math.max(1, T.allowance.reels)),
+      pressure: +pr.p.toFixed(1), reelsTo100: +(100 / Math.max(0.01, T.pressure.reel)).toFixed(1),
       strength: +k.toFixed(3),
-      avgVideoStartMs: Math.round(T.videoStart.full * M * k),
-      avgFeedHoldMs: Math.round(T.feedHold.full * M * k),
-      avgStallMs: Math.round(T.stall.full * M * k),
+      avgVideoStartMs: Math.round(Math.min(T.videoStart.cap, T.videoStart.full * k) * M),
+      avgFeedHoldMs: Math.round(Math.min(T.feedHold.cap, T.feedHold.full * k) * M),
+      avgStallMs: Math.round(Math.min(T.stall.cap, T.stall.full * k) * M),
       secondsBetweenStalls: +(1 / stallRate()).toFixed(1),
       saturation: +(surface() ? saturationNow() : 1).toFixed(2),
       springBackChance: +springChance().toFixed(3), swipesSeen,
@@ -225,9 +225,9 @@
       if (surface()) s.t += 1;
       s.last = now();
       lsSet(STORE, JSON.stringify(s));
-      allowanceCatchUp();
+      pressureCatchUp();
       countSeen();
-      timeOnReel();
+      timeOnVideo();
       applyVisuals();
       syncSurfaceAttr();
       dismissAppNag();
@@ -246,17 +246,21 @@
   // ---------------------------------------------------------------- tunables
   const SIGMA = 0.4; // jitter of every delay: lognormal, mean 1
 
-  // All tunables in one place. Every effect is set by its value at 100 % of the reel allowance
-  // (`full`, times the intensity) and follows the allowance curve: nothing below the free reels.
+  // All tunables in one place. Every effect is set by its value at pressure 100 (`full`, times the
+  // intensity) and follows the pressure curve: nothing up to the free points. Past 100 the waits
+  // (loading hold, "loading more" pause, buffering length) keep growing, up to their `cap`; how
+  // often buffering comes, colour, sticky swipes and heavy scrolling stay at their 100 value.
   const T = {
-    // Reel allowance (owner 2026-12-19): 100 % = `reels` reels. The first `free` are free; then a
-    // parabola (x^shape, or an exponential) up to 100 %. A long reel counts once per
-    // `secondsPerReel`; a feed post counts `post`, an Explore "load more" `explore`. While the app
-    // is closed or in the background, `backPerHour` reels come back.
-    allowance: { reels: 50, free: 15, secondsPerReel: 12, post: 0.5, explore: 1, backPerHour: 10, shape: 2, exponential: false },
-    videoStart: { full: 3500, floor: 700, cap: 7000 }, // loading hold before each reel (ms)
-    feedHold:   { full: 2500, floor: 300, cap: 5000 }, // "loading more" pause (ms)
-    stall:      { full: 2000, floor: 450, cap: 4000, every: 8 }, // buffering (ms); at 100 % one every `every` s of watching
+    // Pressure (owner 2026-12-21; replaces the reel allowance): one score, 100 = full friction,
+    // and it goes on past 100. A reel adds `reel` (2: about 50 reels reach 100), a feed video
+    // `video`, a feed photo post `post`, an Explore "load more" `explore`; a long reel or video
+    // adds its points again every `secondsPerReel` of playing. Nothing up to `free`, then a
+    // parabola (x^shape, or an exponential) through 100 and on. While the app is closed or in the
+    // background, `backPerHour` points come off.
+    pressure: { reel: 2, video: 2, post: 1, explore: 2, secondsPerReel: 12, free: 10, backPerHour: 20, shape: 2, exponential: false },
+    videoStart: { full: 5000, floor: 700, cap: 15000 }, // loading hold before each reel (ms)
+    feedHold:   { full: 2500, floor: 300, cap: 7500 },  // "loading more" pause (ms)
+    stall:      { full: 2000, floor: 450, cap: 6000, every: 8 }, // buffering (ms); at 100 one every `every` s of watching
     loadingTint: 0.25,  // darkness of the layer over a loading video (0 = clear, 1 = black)
     bufferTint: 0.18,   // darkness over a buffering (frozen) video
     springBack: { full: 0.15 },  // sticky swipes: chance a swipe springs back, at 100 %
@@ -267,7 +271,7 @@
 
   // Effective values: the defaults above, plus any tuning-panel overrides. Applied here, before
   // anything reads T (every reader runs later: timers, hooks, events). Saved keys that no longer
-  // exist (the minutes ramp's) are ignored.
+  // exist (the minutes ramp's, the reel allowance's) are ignored.
   const DEFAULTS = JSON.parse(JSON.stringify({ T, SIGMA }));
   const P = { SIGMA };
   function mergeTunables(dst, def, over) {
@@ -286,71 +290,77 @@
   }
   applyTunables();
 
-  // ----------------------------------------------------------- reel allowance
-  // One count drives all friction (owner 2026-12-19, replacing the minutes ramp): reels seen.
-  //   - A reel counts once it plays on screen after its loading hold (by element and source:
-  //     Instagram reuses its video elements), so one flung past while loading doesn't count, and
-  //     scrolling back to one already seen adds nothing.
-  //   - A long reel counts once per T.allowance.secondsPerReel of playing (so sitting on one reel
-  //     still uses the allowance), but not after 2 minutes without a touch (phone put down).
-  //   - A feed post reaching the middle of the screen counts T.allowance.post; an Explore "load
-  //     more" T.allowance.explore.
-  //   - Time away (app closed or in the background) gives back T.allowance.backPerHour, linearly.
-  //     DMs, profiles and posting neither add nor give back. The count keeps going past 100 %, so a
-  //     bigger binge takes longer to wear off. Stored in localStorage __fr_reels.
-  const REELS_KEY = '__fr_reels', AWAY_MS = 3000, IDLE_INPUT_MS = 2 * 60 * 1000;
+  // ----------------------------------------------------------------- pressure
+  // One score drives all friction (owner 2026-12-21; before that a reel count, before that minutes):
+  //   - A reel adds T.pressure.reel once it plays on screen after its loading hold (by element and
+  //     source: Instagram reuses its video elements), so one flung past while loading adds nothing,
+  //     and scrolling back to one already seen adds nothing.
+  //   - A feed post reaching the middle of the screen adds T.pressure.post; once a video in it plays
+  //     there, it is topped up to T.pressure.video (a video post counts like a reel).
+  //   - A long reel or feed video adds its points again per T.pressure.secondsPerReel of playing,
+  //     but not after 2 minutes without a touch (phone put down).
+  //   - An Explore "load more" adds T.pressure.explore.
+  //   - Time away (app closed or in the background) takes off T.pressure.backPerHour, linearly.
+  //     DMs, profiles and posting neither add nor take off. Stored in localStorage __fr_press.
+  const PRESS_KEY = '__fr_press', AWAY_MS = 3000, IDLE_INPUT_MS = 2 * 60 * 1000;
   let pr = (() => {
     try {
-      const v = JSON.parse(lsGet(REELS_KEY));
-      if (v && finite(v.r) && finite(v.last)) return { r: Math.max(0, v.r), last: v.last };
+      const v = JSON.parse(lsGet(PRESS_KEY));
+      if (v && finite(v.p) && finite(v.last)) return { p: Math.max(0, v.p), last: v.last };
     } catch (_) {}
-    return { r: 0, last: now() };
+    return { p: 0, last: now() };
   })();
-  const saveReels = () => lsSet(REELS_KEY, JSON.stringify({ r: Math.round(pr.r * 1000) / 1000, last: pr.last }));
+  const savePressure = () => lsSet(PRESS_KEY, JSON.stringify({ p: Math.round(pr.p * 1000) / 1000, last: pr.last }));
   // Time away = a gap since the last visible tick (ticks only run while the page is visible).
-  function allowanceCatchUp() {
+  function pressureCatchUp() {
     try {
       const gap = now() - pr.last;
       if (gap > AWAY_MS) {
-        const before = pr.r;
-        pr.r = Math.max(0, pr.r - (Math.max(0, T.allowance.backPerHour) * gap) / 3600000);
-        if (before - pr.r >= 0.05) log('reels: away', Math.round(gap / 60000), 'min,', before.toFixed(1), '->', pr.r.toFixed(1));
+        const before = pr.p;
+        pr.p = Math.max(0, pr.p - (Math.max(0, T.pressure.backPerHour) * gap) / 3600000);
+        if (before - pr.p >= 0.05) log('pressure: away', Math.round(gap / 60000), 'min,', before.toFixed(1), '->', pr.p.toFixed(1));
       }
       pr.last = now();
-      saveReels();
+      savePressure();
     } catch (_) {}
   }
-  allowanceCatchUp();
-  document.addEventListener('visibilitychange', () => { try { if (document.visibilityState === 'visible') allowanceCatchUp(); } catch (_) {} });
-  function addReels(n) {
+  pressureCatchUp();
+  document.addEventListener('visibilitychange', () => { try { if (document.visibilityState === 'visible') pressureCatchUp(); } catch (_) {} });
+  function addPressure(n) {
     if (!(n > 0)) return;
-    pr.r += n;
-    saveReels();
+    pr.p += n;
+    savePressure();
   }
-  // 0 at or below the free reels, 1 at 100 %, a parabola (or exponential) in between.
+  // 0 up to the free points, 1 at 100, a parabola (or exponential) in between, and on past 1
+  // above 100 (each wait stops at its cap; the rest use strength1()).
   function strength() {
-    const a = T.allowance;
-    const u = Math.min(1, Math.max(0, (pr.r - a.free) / Math.max(1, a.reels - a.free)));
+    const a = T.pressure;
+    const u = Math.min(10, Math.max(0, (pr.p - a.free) / Math.max(1, 100 - a.free)));
     if (a.exponential) return (Math.exp(4 * u) - 1) / (Math.exp(4) - 1);
     return Math.pow(u, Math.max(0.1, a.shape));
   }
-  function stallRate() { return (strength() * M) / Math.max(1, T.stall.every); } // per second of watching
-  function saturationNow() { return EFFECTS.colour ? Math.min(1, Math.max(0, 1 - (1 - T.colour.full) * strength() * M)) : 1; }
-  function springChance() { return EFFECTS.springBack ? Math.min(1, T.springBack.full * strength() * M) : 0; }
+  const strength1 = () => Math.min(1, strength());
+  function stallRate() { return (strength1() * M) / Math.max(1, T.stall.every); } // per second of watching
+  function saturationNow() { return EFFECTS.colour ? Math.min(1, Math.max(0, 1 - (1 - T.colour.full) * strength1() * M)) : 1; }
+  function springChance() { return EFFECTS.springBack ? Math.min(1, T.springBack.full * strength1() * M) : 0; }
 
   let lastInput = now();
   for (const ev of ['pointerdown', 'touchstart', 'keydown', 'wheel']) {
     addEventListener(ev, () => { lastInput = now(); }, { capture: true, passive: true });
   }
-  const seen = new WeakMap(); // video -> { k: source, sec, credit }; article -> true
-  // The reel being watched: a released (not held), playing video filling the middle of the screen.
-  function watchedReel() {
+  const seen = new WeakMap(); // video -> { k: source, sec, credit, worth }; article -> { got }
+  // The video being watched: a released (not held), playing video in the middle of the screen.
+  // On Reels it fills most of the screen; on the feed it only has to cross the middle.
+  function watchedVideo(sf) {
     let best = null, bestD = Infinity;
+    const y = innerHeight / 2;
     for (const v of document.querySelectorAll('video')) {
       if (v.__frHold || v.paused || !(v.currentSrc || v.src)) continue;
       const r = v.getBoundingClientRect(), mid = (r.top + r.bottom) / 2;
-      if (r.height < innerHeight * 0.5 || mid < innerHeight * 0.25 || mid > innerHeight * 0.75) continue;
-      const d = Math.abs(mid - innerHeight / 2);
+      if (sf === 'reels') {
+        if (r.height < innerHeight * 0.5 || mid < innerHeight * 0.25 || mid > innerHeight * 0.75) continue;
+      } else if (!(r.height > 0 && r.top < y && r.bottom > y)) continue;
+      const d = Math.abs(mid - y);
       if (d < bestD) { best = v; bestD = d; }
     }
     return best;
@@ -358,31 +368,38 @@
   function countSeen() {
     try {
       const sf = surface();
-      if (sf === 'reels') {
-        const v = watchedReel();
-        if (!v) return;
-        const k = v.currentSrc || v.src;
-        const e = seen.get(v);
-        if (!e || e.k !== k) { seen.set(v, { k, sec: 0, credit: 1 }); addReels(1); }
-      } else if (sf === 'feed') {
+      if (sf !== 'reels' && sf !== 'feed') return;
+      if (sf === 'feed') {
         const y = innerHeight / 2;
         for (const a of document.querySelectorAll('article')) {
           if (seen.has(a)) continue;
           const r = a.getBoundingClientRect();
-          if (r.height > 0 && r.top < y && r.bottom > y) { seen.set(a, true); addReels(T.allowance.post); }
+          if (r.height > 0 && r.top < y && r.bottom > y) { seen.set(a, { got: T.pressure.post }); addPressure(T.pressure.post); }
         }
       }
+      const v = watchedVideo(sf);
+      if (!v) return;
+      const k = v.currentSrc || v.src;
+      const e = seen.get(v);
+      if (e && e.k === k) return;
+      const worth = sf === 'reels' ? T.pressure.reel : T.pressure.video;
+      seen.set(v, { k, sec: 0, credit: 1, worth });
+      // A feed video: its post already counted as a photo post; top it up to a video.
+      const a = sf === 'feed' && v.closest ? v.closest('article') : null, ae = a && seen.get(a);
+      if (ae) { const more = Math.max(0, worth - ae.got); ae.got += more; addPressure(more); }
+      else addPressure(worth);
     } catch (_) {}
   }
-  // Each 1 s tick: the watched reel's time; past the first secondsPerReel it counts again.
-  function timeOnReel() {
+  // Each 1 s tick: the watched video's time; past the first secondsPerReel it adds again.
+  function timeOnVideo() {
     try {
-      if (surface() !== 'reels' || now() - lastInput > IDLE_INPUT_MS) return;
-      const v = watchedReel(), e = v && seen.get(v);
+      const sf = surface();
+      if ((sf !== 'reels' && sf !== 'feed') || now() - lastInput > IDLE_INPUT_MS) return;
+      const v = watchedVideo(sf), e = v && seen.get(v);
       if (!e || e.k !== (v.currentSrc || v.src)) return;
       e.sec += 1;
-      const worth = Math.max(1, Math.floor(e.sec / Math.max(1, T.allowance.secondsPerReel)));
-      if (worth > e.credit) { addReels(worth - e.credit); e.credit = worth; }
+      const n = Math.max(1, Math.floor(e.sec / Math.max(1, T.pressure.secondsPerReel)));
+      if (n > e.credit) { addPressure((n - e.credit) * e.worth); e.credit = n; }
     } catch (_) {}
   }
   let seenT = 0;
@@ -390,8 +407,8 @@
     try { if (!seenT) seenT = setTimeout(() => { seenT = 0; countSeen(); }, 200); } catch (_) {}
   }, { capture: true, passive: true });
   document.addEventListener('playing', () => { try { countSeen(); } catch (_) {} }, true);
-  window.__friction.setReels = (n) => {
-    pr.r = Math.max(0, Number(n) || 0); pr.last = now(); saveReels();
+  window.__friction.setPressure = (n) => {
+    pr.p = Math.max(0, Number(n) || 0); pr.last = now(); savePressure();
     try { applyVisuals(); sendScroll(false); } catch (_) {}
     return status();
   };
@@ -402,7 +419,8 @@
     while (!v) v = Math.random();
     return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
   };
-  // A delay right now: full * intensity * strength, jittered, within [floor, cap]. Below its floor
+  // A delay right now: full * intensity * strength (past 1 above pressure 100), jittered, within
+  // [floor, cap]. Below its floor
   // it comes only now and then (chance mean / floor), at the floor, so the average still follows
   // the curve and nothing ever flashes up for a few ms. 0 = none.
   const delay = ({ full, floor = 0, cap }, sigma = P.SIGMA) => {
@@ -438,10 +456,10 @@
     } catch (_) {}
     return '';
   };
-  // A "load more" on Explore is what Explore counts against the allowance (its grid has no one
-  // item in view). 0 = no pause (the free reels, or a draw below the floor).
+  // A "load more" on Explore is what Explore adds to the pressure (its grid has no one item in
+  // view). 0 = no pause (the free points, or a draw below the floor).
   const loadMoreHold = () => {
-    try { if (surface() === 'explore') addReels(T.allowance.explore); } catch (_) {}
+    try { if (surface() === 'explore') addPressure(T.pressure.explore); } catch (_) {}
     return delay(T.feedHold);
   };
   const isFeedRequest = (url, name) => {
@@ -1669,7 +1687,7 @@
     try {
       const h = T.heavyScroll;
       let d = h.normal;
-      if (h.enabled && ACTIVE && surface() === 'feed') d = h.normal - (h.normal - h.full) * Math.min(1, strength() * M);
+      if (h.enabled && ACTIVE && surface() === 'feed') d = h.normal - (h.normal - h.full) * Math.min(1, strength1() * M);
       // Never send nonsense to UIKit: >= 1 means momentum that never stops.
       return Math.round(Math.min(0.9999, Math.max(0.8, d)) * 1e6) / 1e6;
     } catch (_) { return 0.998; }
@@ -2542,7 +2560,7 @@
 
   // ------------------------------------------- 6. mid-video buffering
   // Stalls arrive as a Poisson process over playback time; the rate follows the reel
-  // allowance (T.stall.every at 100 %). Uses playbackRate = 0 (no 'pause' event, so Instagram doesn't show its
+  // pressure (T.stall.every at 100, no more often above). Uses playbackRate = 0 (no 'pause' event, so Instagram doesn't show its
   // paused UI); falls back to a real pause if the browser rejects rate 0.
   function scheduleStall(el) {
     try {
@@ -2678,7 +2696,7 @@
   }, true);
 
   // --------------------------------------------------- 4. colour drains out
-  // Saturation follows the reel allowance down to T.colour.full at 100 %.
+  // Saturation follows the pressure down to T.colour.full at 100.
   // Leaving the surface fades back over 2s so it never "snaps".
   let lastFilter = null;
   function applyVisuals() {
@@ -2693,8 +2711,8 @@
   }
 
   // ------------------------------------------------------ 3. sticky swipes
-  // On Reels, a share of swipes that grows with the reel allowance don't "take": the reel springs
-  // back (T.springBack.full at 100 %).
+  // On Reels, a share of swipes that grows with the pressure don't "take": the reel springs
+  // back (T.springBack.full at 100).
   let scroller = null, lastTop = 0, settleTimer = null, springing = false, swipesSeen = 0;
   document.addEventListener('scroll', (e) => {
     try {
@@ -3655,7 +3673,7 @@
   // small round button bottom-left (above Instagram's tab bar) opens a panel to edit every
   // value in T plus SIGMA, the intensity and per-effect switches. Save applies them live
   // and keeps them in localStorage __fr_tune; Reset drops them; Copy puts the effective config
-  // on the clipboard. It also shows versions, surface, the reel count and the last log lines.
+  // on the clipboard. It also shows versions, surface, the pressure and the last log lines.
   // One card per effect (2026-12-19). Each field: k = key (as saved in __fr_tune), l = label,
   // h = hint, step = stepper step, min / max = accepted range. A card's `now` line says what that
   // effect does at this moment. Any tunable not listed here still gets a row under "Other".
@@ -3664,46 +3682,47 @@
   const holdText = (o) => { const m = meanOf(o); return m <= 0 ? 'none' : m < o.floor * M ? 'now and then, ' + sec(o.floor * M) : '≈ ' + sec(m); };
   const pct = (x) => Math.round(x * 100) + ' %';
   const PANEL = [
-    { title: 'Reel allowance', fields: [
-      { k: 'T.allowance.reels', l: '100 % after', h: 'reels (about 10 min of Reels at 5 a minute)', step: 5, min: 1 },
-      { k: 'T.allowance.free', l: 'Free reels', h: 'no friction at all until this many', step: 1 },
-      { k: 'T.allowance.secondsPerReel', l: 'A long reel counts once per', h: 'seconds of playing (sitting on one reel still counts)', step: 1, min: 1 },
-      { k: 'T.allowance.post', l: 'A feed post counts as', h: 'reels, once it reaches the middle of the screen', step: 0.1 },
-      { k: 'T.allowance.explore', l: 'An Explore "load more" counts as', h: 'reels', step: 0.1 },
-      { k: 'T.allowance.backPerHour', l: 'Reels back per hour away', h: 'while the app is closed or in the background', step: 1 },
-      { k: 'T.allowance.shape', l: 'Curve', h: '2 = parabola, 1 = straight line, 3 = sharper (free reels -> 100 %)', step: 0.5, min: 0.1 },
-      { k: 'T.allowance.exponential', l: 'Exponential curve instead', h: 'flatter at first, steeper near 100 %' },
-    ], now: () => pr.r.toFixed(1) + ' of ' + T.allowance.reels + ' reels (' + Math.round((100 * pr.r) / Math.max(1, T.allowance.reels)) +
-      ' %) · friction ' + pct(strength()) + ' of full' + (pr.r <= T.allowance.free ? ' (free)' : '') },
+    { title: 'Pressure', fields: [
+      { k: 'T.pressure.reel', l: 'A reel adds', h: 'points; 100 = full friction (2 = about 50 reels, 10 min of Reels)', step: 0.5 },
+      { k: 'T.pressure.video', l: 'A feed video adds', h: 'points, once it plays in the middle of the screen', step: 0.5 },
+      { k: 'T.pressure.post', l: 'A feed photo post adds', h: 'points, once it reaches the middle of the screen', step: 0.5 },
+      { k: 'T.pressure.explore', l: 'An Explore "load more" adds', h: 'points', step: 0.5 },
+      { k: 'T.pressure.secondsPerReel', l: 'A long reel or video adds again every', h: 'seconds of playing', step: 1, min: 1 },
+      { k: 'T.pressure.free', l: 'Free up to', h: 'points; no friction at all until then', step: 1, max: 99 },
+      { k: 'T.pressure.backPerHour', l: 'Points off per hour away', h: 'while the app is closed or in the background', step: 1 },
+      { k: 'T.pressure.shape', l: 'Curve', h: '2 = parabola, 1 = straight line, 3 = sharper', step: 0.5, min: 0.1 },
+      { k: 'T.pressure.exponential', l: 'Exponential curve instead', h: 'flatter at first, much steeper later' },
+    ], now: () => 'pressure ' + pr.p.toFixed(1) + ' (≈ ' + Math.round(pr.p / Math.max(0.01, T.pressure.reel)) + ' reels) · friction ' +
+      pct(strength()) + ' of full' + (pr.p <= T.pressure.free ? ' (free)' : '') },
     { title: 'Loading hold before a reel', effect: 'videoStart', fields: [
-      { k: 'T.videoStart.full', l: 'Typical hold at 100 %', h: 'ms', step: 100 },
+      { k: 'T.videoStart.full', l: 'Typical hold at 100', h: 'ms', step: 100 },
       { k: 'T.videoStart.floor', l: 'Shortest', h: 'ms; below this a hold comes only now and then', step: 50 },
-      { k: 'T.videoStart.cap', l: 'Longest', h: 'ms, for any one hold', step: 100 },
+      { k: 'T.videoStart.cap', l: 'Longest', h: 'ms; past 100 holds keep growing up to this', step: 100 },
       { k: 'T.loadingTint', l: 'Darkness over the video', h: '0 = clear, 1 = black', step: 0.05, max: 1 },
     ], now: () => 'now: ' + holdText(T.videoStart) },
     { title: '"Loading more" pause', effect: 'feedHold', fields: [
-      { k: 'T.feedHold.full', l: 'Typical pause at 100 %', h: 'ms; the feed, Explore and Reels fetching more posts', step: 100 },
+      { k: 'T.feedHold.full', l: 'Typical pause at 100', h: 'ms; the feed, Explore and Reels fetching more posts', step: 100 },
       { k: 'T.feedHold.floor', l: 'Shortest', h: 'ms; below this a pause comes only now and then', step: 50 },
-      { k: 'T.feedHold.cap', l: 'Longest', h: 'ms', step: 100 },
+      { k: 'T.feedHold.cap', l: 'Longest', h: 'ms; past 100 pauses keep growing up to this', step: 100 },
     ], now: () => 'now: ' + holdText(T.feedHold) },
     { title: 'Buffering mid-reel', effect: 'stall', fields: [
-      { k: 'T.stall.every', l: 'At 100 %: one every', h: 'seconds of watching (rarer below 100 %)', step: 1, min: 1 },
-      { k: 'T.stall.full', l: 'Typical length at 100 %', h: 'ms', step: 100 },
+      { k: 'T.stall.every', l: 'At 100: one every', h: 'seconds of watching (rarer below 100, no more often above)', step: 1, min: 1 },
+      { k: 'T.stall.full', l: 'Typical length at 100', h: 'ms', step: 100 },
       { k: 'T.stall.floor', l: 'Shortest', h: 'ms', step: 50 },
-      { k: 'T.stall.cap', l: 'Longest', h: 'ms', step: 100 },
+      { k: 'T.stall.cap', l: 'Longest', h: 'ms; past 100 buffering keeps growing up to this', step: 100 },
       { k: 'T.bufferTint', l: 'Darkness over the frozen video', h: '0 = clear, 1 = black', step: 0.05, max: 1 },
     ], now: () => { const r = stallRate(); return r > 0 ? 'now: one every ≈ ' + Math.round(1 / r) + ' s, ' + holdText(T.stall) : 'now: none'; } },
     { title: 'Sticky swipes (Reels)', effect: 'springBack', fields: [
-      { k: 'T.springBack.full', l: 'Chance at 100 %', h: '0.15 = 15 % of swipes spring back', step: 0.01, max: 1 },
+      { k: 'T.springBack.full', l: 'Chance at 100', h: '0.15 = 15 % of swipes spring back', step: 0.01, max: 1 },
     ], now: () => 'now ' + pct(springChance()) + ' of swipes · full swipes seen since opening: ' + swipesSeen +
       (swipesSeen ? '' : ' (not confirmed on the phone yet)') },
     { title: 'Colour drain', effect: 'colour', fields: [
-      { k: 'T.colour.full', l: 'Colour left at 100 %', h: '0.75 = 75 % of normal saturation', step: 0.05, max: 1 },
+      { k: 'T.colour.full', l: 'Colour left at 100', h: '0.75 = 75 % of normal saturation', step: 0.05, max: 1 },
     ], now: () => 'now ' + pct(saturationNow()) + ' colour on Reels, Explore and the feed' },
     { title: 'Heavy scrolling (feed)', fields: [
       { k: 'T.heavyScroll.enabled', l: 'On', h: 'flicks on the feed stop sooner as friction grows' },
       { k: 'T.heavyScroll.normal', l: 'Normal', h: 'momentum kept per frame; iOS normal = 0.998', step: 0.001, min: 0.8, max: 0.9999 },
-      { k: 'T.heavyScroll.full', l: 'At 100 %', h: 'iOS "fast" = 0.99; the app goes no lower than 0.8', step: 0.001, min: 0.8, max: 0.9999 },
+      { k: 'T.heavyScroll.full', l: 'At 100', h: 'iOS "fast" = 0.99; the app goes no lower than 0.8', step: 0.001, min: 0.8, max: 0.9999 },
     ], now: () => 'now ' + decelNow() + (surface() === 'feed' ? '' : ' (only on the feed)') },
     { title: 'Randomness', fields: [
       { k: 'SIGMA', l: 'Jitter', h: 'how much each delay varies; 0.4: most land between 0.55x and 1.5x the typical one', step: 0.05 },
@@ -3732,7 +3751,7 @@
       id: deviceId, day: today(), experiment: !!CFG.experiment, condition,
       intensity: BASE, appIntensity: Number(CFG.intensity) || 0, M,
       surface: surface(), minutes: +minutes().toFixed(2), scrollDecel: decelNow(),
-      reels: +pr.r.toFixed(2), allowance: T.allowance.reels, strength: +strength().toFixed(3),
+      pressure: +pr.p.toFixed(2), strength: +strength().toFixed(3),
       SIGMA: P.SIGMA, T: JSON.parse(JSON.stringify(T)),
       effects: Object.assign({}, EFFECTS), overrides: tune,
     };
@@ -3901,7 +3920,7 @@
       };
 
       body.appendChild(mkc('div', '__frt-hint',
-        'Change one thing, Save, use Instagram for a while. Feel a later point with "Jump to reel count". ' +
+        'Change one thing, Save, use Instagram for a while. Feel a later point with "Jump to pressure". ' +
         'When it feels right, Copy and send it: new defaults need the owner\'s OK.'));
 
       section('Session');
@@ -3926,8 +3945,8 @@
         r.appendChild(b);
         body.appendChild(r);
       };
-      jump('reels', 'Jump to reel count', +pr.r.toFixed(1), 'to feel that point now; counting goes on from there', 5, 'Set reels', 'set-reels',
-        (v) => { window.__friction.setReels(v); return 'Reel count set to ' + v; });
+      jump('pressure', 'Jump to pressure', +pr.p.toFixed(1), 'to feel that point now (100 = full); counting goes on from there', 10, 'Set pressure', 'set-pressure',
+        (v) => { window.__friction.setPressure(v); return 'Pressure set to ' + v; });
 
       // The cards.
       const listed = new Set(), nowLines = [];
@@ -4050,7 +4069,7 @@
           info.textContent =
             'engine   ' + (c.engine || '-') + '\napp      ' + (c.app || '-') +
             '\nsurface  ' + (c.surface || 'none') + '   minutes ' + c.minutes.toFixed(1) +
-            '\nreels    ' + c.reels.toFixed(1) + ' of ' + c.allowance + '   friction ' + Math.round(c.strength * 100) + ' %' +
+            '\npressure ' + c.pressure.toFixed(1) + '   friction ' + Math.round(c.strength * 100) + ' %' +
             '\nintensity ' + c.intensity + ' (app ' + c.appIntensity + ')   M ' + c.M + '   ' + c.condition +
             (c.experiment ? ' day (experiment)' : '') +
             '\nscroll decel ' + c.scrollDecel + '   overrides ' + n;
@@ -4106,6 +4125,6 @@
   }
   window.__friction.tuning = { effective: effectiveConfig, open: openTune, close: closeTune, report: buildReport };
 
-  log('friction loaded, intensity', M, 'condition', condition, 'reels', pr.r.toFixed(1) + '/' + T.allowance.reels,
+  log('friction loaded, intensity', M, 'condition', condition, 'pressure', pr.p.toFixed(1),
     'engine', CFG.engine || '-', 'app', CFG.app || '-');
 })();

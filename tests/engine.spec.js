@@ -216,7 +216,7 @@ test.describe('OFF = no friction', () => {
     await ig.expectArrives(FEED_QUERY);
     await ig.expectArrives('/api/v1/feed/timeline/');
     // Long session on an OFF day: still no stalls, no colour drain.
-    await ig.page.evaluate(() => window.__friction.setReels(200));
+    await ig.page.evaluate(() => window.__friction.setPressure(400));
     await ig.runFor(60_000);
     expect(await ig.overlays()).toEqual([]);
     expect(await ig.video('v1')).toEqual({ paused: false, playbackRate: 1 });
@@ -252,7 +252,7 @@ test.describe('OFF = no friction', () => {
 test.describe('never slowed', () => {
   test('/direct/inbox/ gets zero friction at full intensity, even deep into a session', async ({ ig, page }) => {
     await ig.open('/direct/inbox/');
-    await page.evaluate(() => window.__friction.setReels(200));
+    await page.evaluate(() => window.__friction.setPressure(400));
     expect((await ig.status()).surface).toBe(null);
     expect(await ig.videoSurfaceAttr()).toBe(false);
     expect(await ig.opacity('v1')).toBe('1');
@@ -297,9 +297,9 @@ test.describe('never slowed', () => {
     });
   }
 
-  test('colour drain applies on Reels at 100 % of the reel allowance but never on DMs', async ({ ig, page }) => {
+  test('colour drain applies on Reels at pressure 100 but never on DMs', async ({ ig, page }) => {
     await ig.open('/reels/');
-    await page.evaluate(() => window.__friction.setReels(50));
+    await page.evaluate(() => window.__friction.setPressure(100));
     expect(await ig.rootFilter()).toBe('saturate(0.75)');
     await page.evaluate(() => history.pushState(null, '', '/direct/inbox/'));
     await ig.runFor(1000); // the 1 s tick re-applies visuals for the new route
@@ -308,8 +308,8 @@ test.describe('never slowed', () => {
 });
 
 test('sticky swipes: a full swipe on Reels springs back (T.springBack)', async ({ ig, page }) => {
-  // Chance 1 at 100 %, so the one swipe must spring back.
-  await ig.open('/reels/', { config: { tuning: true }, tune: { T: { springBack: { full: 1 } } }, reels: 50 });
+  // Chance 1 at 100, so the one swipe must spring back.
+  await ig.open('/reels/', { config: { tuning: true }, tune: { T: { springBack: { full: 1 } } }, pressure: 100 });
   await page.evaluate(() => {
     const sc = document.createElement('div');
     sc.id = 'reelscroll';

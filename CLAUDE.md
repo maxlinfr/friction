@@ -71,10 +71,12 @@ DESIGN.md                          design + feel principles (agents check agains
 
 ## Engine facts (friction.js)
 
-- Reel allowance (DESIGN.md): one count `pr.r` (localStorage `__fr_reels`) drives everything.
-  `strength()` = 0 up to `T.allowance.free` reels, 1 at `T.allowance.reels`, a parabola between.
-  Delays: `d = full · M · strength · ε`, ε lognormal with mean 1, within [floor, cap]; below the
-  floor only now and then (at the floor). All tunables are in `T`; `SIGMA = 0.4`.
+- Pressure (DESIGN.md): one score `pr.p` (localStorage `__fr_press`) drives everything; points per
+  reel / feed video / photo post / Explore load are in `T.pressure`. `strength()` = 0 up to
+  `T.pressure.free`, 1 at 100, a parabola between and on past 1 (`strength1()` = capped at 1, for
+  stall rate, colour, sticky swipes, heavy scroll). Delays: `d = full · M · strength · ε`, ε
+  lognormal with mean 1, within [floor, cap]; below the floor only now and then (at the floor).
+  All tunables are in `T`; `SIGMA = 0.4`.
 - Surfaces: `surface()` → 'reels' | 'explore' | 'feed' | null. Video friction only on reels + feed.
 - A held video (Reels and feed) is never hidden: it stays visible but frozen under the loading
   overlay (real play() at playbackRate 0, muted). During that preload, Instagram's writes to
@@ -88,8 +90,8 @@ DESIGN.md                          design + feel principles (agents check agains
   to localStorage `__fr_log`; stats panel at `instagram.com/#friction`. analysis/summarize.py
   reimplements the same hash — keep them in sync.
 - Session minutes (`__fr_session`) are only logged for the stats panel; they drive nothing. Late audio is gone.
-- Console test hooks: `__friction.status()`, `.setReels(n)`, `.setMinutes(n)`, `.T`, `.testOverlay()`, `.stats()`.
-  Tests start at `TEST_REELS` (helpers.js: a 1.2 s average hold); pass `reels: 0` for a fresh start.
+- Console test hooks: `__friction.status()`, `.setPressure(n)`, `.setMinutes(n)`, `.T`, `.testOverlay()`, `.stats()`.
+  Tests start at `TEST_PRESSURE` (helpers.js: a 1.2 s average hold); pass `pressure: 0` for a fresh start.
 
 ## Roadmap (do in order; check with owner before starting the next phase)
 

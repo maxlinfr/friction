@@ -43,15 +43,15 @@ function stubMessageHandler() {
   Object.defineProperty(window, 'webkit', { configurable: true, value: { messageHandlers: { friction } } });
 }
 
-// The reel allowance count (localStorage __fr_reels), first load only like seedTune.
-// 35.49 reels: strength ((35.49 - 15) / 35)^2 = 0.343, so a hold averages 3500 * 0.343 = 1200 ms
-// (the old fresh-session value), a "load more" 857 ms and a stall one every ~23 s, all above their
+// The pressure (localStorage __fr_press), first load only like seedTune.
+// 54.09: strength ((54.09 - 10) / 90)^2 = 0.24, so a hold averages 5000 * 0.24 = 1200 ms (the old
+// fresh-session value), a "load more" 600 ms and a stall (480 ms) one every ~33 s, all above their
 // floors, so every hold and stall is certain.
-export const TEST_REELS = 35.49;
-function seedReels(r) {
-  if (sessionStorage.getItem('__seededReels')) return;
-  sessionStorage.setItem('__seededReels', '1');
-  localStorage.setItem('__fr_reels', JSON.stringify({ r, last: Date.now() }));
+export const TEST_PRESSURE = 54.09;
+function seedPressure(p) {
+  if (sessionStorage.getItem('__seededPressure')) return;
+  sessionStorage.setItem('__seededPressure', '1');
+  localStorage.setItem('__fr_press', JSON.stringify({ p, last: Date.now() }));
 }
 
 function seedTune(tune) {
@@ -76,12 +76,12 @@ export class FakeInstagram {
    *                                 WKWebView; every posted message is kept in window.__posted
    * @param {object} [opts.tune]     seed localStorage __fr_tune (first load only, so a reload
    *                                 keeps whatever the panel saved)
-   * @param {number} [opts.reels]    the reel allowance count to start at (first load only).
-   *                                 Default TEST_REELS: friction on, with a typical reel hold of
-   *                                 1.2 s (what tests were written against). 0 = a fresh start
-   *                                 (the free reels: no friction at all); 50 = 100 %.
+   * @param {number} [opts.pressure] the pressure to start at (first load only). Default
+   *                                 TEST_PRESSURE: friction on, with a typical reel hold of 1.2 s
+   *                                 (what tests were written against). 0 = a fresh start (the free
+   *                                 zone: no friction at all); 100 = full.
    */
-  async open(path, { config = {}, experimentDay, webkit = false, tune, reels = TEST_REELS } = {}) {
+  async open(path, { config = {}, experimentDay, webkit = false, tune, pressure = TEST_PRESSURE } = {}) {
     const { page } = this;
     await page.route('**/*', (route) => {
       const req = route.request();
@@ -109,7 +109,7 @@ export class FakeInstagram {
     if (experimentDay) await page.addInitScript(seedExperimentId, experimentDay);
     if (webkit) await page.addInitScript(stubMessageHandler);
     if (tune) await page.addInitScript(seedTune, tune);
-    await page.addInitScript(seedReels, reels);
+    await page.addInitScript(seedPressure, pressure);
     // Same order as the app: FrictionSettings.configScript(), then friction.js.
     await page.addInitScript({ content: `window.__FRICTION_CONFIG__ = ${JSON.stringify(config)};` });
     await page.addInitScript({ path: ENGINE_PATH });
